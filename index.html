@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="light dark" />
 <meta name="description" content="Susun pas foto di kertas, ganti background, lalu cetak atau unduh pada 300 DPI langsung dari browser." />
-<link rel="icon" href="data:," />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='50' fill='%232456a6'/%3E%3Crect y='50' width='64' height='14' fill='%23f3ead9'/%3E%3Cpath d='M12 14 L20 38 L32 20 L44 38 L52 14' fill='none' stroke='%23ffffff' stroke-width='7' stroke-linejoin='miter'/%3E%3Cpath d='M4 64 V54 M11 64 V58 M18 64 V58 M25 64 V58 M32 64 V54 M39 64 V58 M46 64 V58 M53 64 V58 M60 64 V54' stroke='%23000000' stroke-width='3'/%3E%3C/svg%3E" />
+<link rel="apple-touch-icon" sizes="180x180" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAEY0lEQVR4nO3cQW4USxBF0TRiypQVgNiRLTZoiyUhdsCUDTCwZFlWv3a7KjLiZeQ9wy/97qrMW5F2N3D37f5xAJd8qr4A+CIOSMQBiTggEQck4oBEHJCIAxJxQCIOSMQBiTggEQck4oBEHJCIAxJxQCIOSMQBiTggEQck4oBEHJCIAxJxQCIOSMQBiTggEQck4oBEHJCIAxJxQCIOSMQBqTiOP79+1l6As/LF+VzyruW3vYqXhfr+8JT/7neZ/5qgaqLkzs05rFXG5GBOBMqcJRPjoImpEiqJP1aONcHJ8prJGoZNDuZEufBZwucckMLiOFkrg+fFyaUIPFyYHJBqPgRzc/Fh5Wfk4N9WfEbijd694ORLslrArY+VW3Zi5x+G9o3j9l3fto/gOFb5neWjb5RzYVZnythzchzbgw3nx45x4EbxcZifLGdef+q1uZ0pg8mBKxzjmPeAnn/lSdfm+QPNlDj4bDHZpAV3nByTRD2dnk/5DKZxhG9A7As6v1qgWXFwsqSZt9SmkyPWjEfT9nEPNDEOkw88nH/3Of8iUyf0FpMDxzSPw/nzVn9z46g9Wfy/SnU+U0bjydH7mc7RNo5MXUOcHkfJyZK/Wwfe0fxMGS0nR9fnOF/DOKr0izIjjsyTpXaH0v7Qcs63E60mR79nt1arOBx0CjQpjoSTxWdX3r2SJc6U0WZy+JTRSZM4Qnx/eIp6KHvEmhfHvJMlZCfSZvUqZ8poMDnCn1GGx4vl4wjxJgj6eJYaR/jJstaBMpY6U8bSk2Pqc8nwGEvHEeJKBPSRHUfUybLcgTJWO1PGopMj7VncfHgsGUeIGzd+5z4K4nD4+yzL/YW8kgved3LcbrmSouwYx4HN3rOPmjgK13rFba665h0nxzErVnXSXnFsuMFnlMWRv0/n37GkrcKg95oc5201eyrjyFzoRTe19rK3mByxS7xoZwdsEUe4TfoojiNhldfdyPIrbz455q1v+c4laB7HVO37qI+Dh/sih4uvj2OSnMV12MJ5esbBJyghLOJovL7HmCyIRRyxVvzWxlO3OKr2qWUfLnG0XNxjfJbCJY4Qtcvqs6lR+sThsDcO1xCoTxwIRxzBOg0PozjOLKvVlrS5EaM44MYrjmPPjdXT9qzHjXjFMT6+QG4L+qLBjdjFMT6yTIYL+trqN+IYx7htsTwX9I2lb+Tu2/1j9TVcc/EfXLBdzStWvBH3OFDI9FiBA+KARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkh3//7+rr4GmGJyQCIOSMQBiTggEQck4oBEHJCIAxJxQCIOSJ8v/tcvX3+o/6HZx+1X7nTsdLMX75TJAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHpMvfrRx25quKM1/olHwZVHLBmV8GMTkgEQck4oBEHJCIAxJxQCIOSMQBiTggEQck4oBEHJCIAxJxQCIOSMQB6T+hb2VgNafZDAAAAABJRU5ErkJggg==" />
 <title>Wikajaya Print — Cetak Pas Foto</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -208,9 +209,6 @@
   .export-list{display:flex;flex-direction:column;gap:8px}
   .note{font-size:13px;color:var(--color-muted);line-height:1.65}
   .note b{color:var(--color-ink-2)}
-  .ai-box{border-top:3px double var(--color-rule-2);border-bottom:1px solid var(--color-rule);padding:16px 0}
-  .ai-box p{margin:0;font-size:13.5px;line-height:1.7;color:var(--color-ink-2)}
-  .ai-box b{color:var(--color-ink);font-weight:600}
   .toast{
     position:fixed;left:50%;bottom:calc(18px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));
     transform:translate(-50%,16px);background:var(--color-ink);color:var(--color-paper);font-size:14px;font-weight:500;
@@ -419,8 +417,6 @@
   .pager .info{font-size:11.5px}
   .export-list{gap:8px}
   .note{font-size:11.5px;line-height:1.5}
-  .ai-box{padding:8px 0}
-  .ai-box p{font-size:11.5px;line-height:1.55}
   .print-check{margin:8px 0 0;padding:7px 0;font-size:11.5px;line-height:1.5}
   .print-check ul{margin:4px 0 0;padding-left:16px}
   .status{font-size:12px;line-height:1.5;padding:8px;margin-top:8px}
@@ -469,13 +465,12 @@
       grid-template-rows:minmax(0,1fr) auto;gap:0 22px}
     .col{display:contents}
     .card{min-height:0;border-bottom:0}
-    section[aria-labelledby="hGrup"]{grid-column:1;grid-row:1;display:flex;flex-direction:column}
+    section[aria-labelledby="hGrup"]{grid-column:1;grid-row:1 / span 2;display:flex;flex-direction:column}
     section[aria-labelledby="hSheet"]{grid-column:2;grid-row:1 / span 2;display:flex;flex-direction:column}
     section[aria-labelledby="hPaper"]{grid-column:3;grid-row:1 / span 2}
     section[aria-labelledby="hExport"]{grid-column:4;grid-row:1 / span 2;display:flex;flex-direction:column}
     section[aria-labelledby="hExport"] > *{flex:none}
     section[aria-labelledby="hExport"] .print-check{flex:0 1 auto;min-height:0;overflow-y:auto}
-    section[aria-labelledby="hAi"]{grid-column:1;grid-row:2}
     .groups{overflow-y:auto;min-height:0}
     .preview-card{position:static}
     .sheet-wrap{flex:1;min-height:0;align-items:center}
@@ -698,6 +693,7 @@
         </div>
         <input class="hidden-file" type="file" id="filePreset" accept="application/json,.json">
       </section>
+
     </div>
   </div>
 </div>
