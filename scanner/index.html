@@ -333,16 +333,16 @@ fieldset:disabled{opacity:.45}
     <button id="sideClose" type="button" aria-label="Tutup menu">&times;</button>
   </div>
   <nav class="side-nav" aria-label="Alat Wikajaya">
-    <div class="side-label">Alat Wikajaya</div>    
+    <div class="side-label">Alat Wikajaya</div>
+    <a class="side-link active" id="sideScanner" href="./" aria-current="page">
+      <span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M4 12h16"/></svg></span>
+      <span class="side-text"><span class="side-name">Wikajaya Scanner</span><span class="side-sub">Scan dokumen dari foto</span></span>
+      <span class="side-badge">Aktif</span>
+    </a>
     <a class="side-link" id="sidePrint" href="../">
       <span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"><path d="M7 8V3h10v5"/><rect x="4" y="8" width="16" height="8"/><path d="M7 13h10v8H7z"/></svg></span>
       <span class="side-text"><span class="side-name">Wikajaya Print</span><span class="side-sub">Cetak pas foto</span></span>
       <span class="side-arrow" aria-hidden="true">&#8594;</span>
-    </a>
-        <a class="side-link active" id="sideScanner" href="./" aria-current="page">
-      <span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M4 12h16"/></svg></span>
-      <span class="side-text"><span class="side-name">Wikajaya Scanner</span><span class="side-sub">Scan dokumen dari foto</span></span>
-      <span class="side-badge">Aktif</span>
     </a>
   </nav>
 </aside>
@@ -427,28 +427,116 @@ function bilinearQuad(A,B,C,D,t,u){
   var a=(1-t)*(1-u),b=t*(1-u),c=t*u,d=(1-t)*u;
   return {x:A.x*a+B.x*b+C.x*c+D.x*d, y:A.y*a+B.y*b+C.y*c+D.y*d};
 }
-/* warp: subdivisi grid, tiap sel digambar affine */
-function warpQuad(ctx,img,srcQ,dstQ,grid){
-  grid=grid||40;
-  var H=computeHomography(dstQ,srcQ);
-  var A=dstQ[0],B=dstQ[1],C=dstQ[2],D=dstQ[3],i,j;
-  ctx.save();
-  ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
-  for(j=0;j<grid;j++){
-    var u0=j/grid,u1=(j+1)/grid;
-    for(i=0;i<grid;i++){
-      var t0=i/grid,t1=(i+1)/grid;
-      var d0=bilinearQuad(A,B,C,D,t0,u0),d1=bilinearQuad(A,B,C,D,t1,u0),d2=bilinearQuad(A,B,C,D,t0,u1);
-      var s0=applyH(H,d0.x,d0.y),s1=applyH(H,d1.x,d1.y),s2=applyH(H,d2.x,d2.y);
-      var sx=Math.min(s0.x,s1.x,s2.x)-0.3, sy=Math.min(s0.y,s1.y,s2.y)-0.3;
-      var ex=Math.max(s0.x,s1.x,s2.x)+0.3, ey=Math.max(s0.y,s1.y,s2.y)+0.3;
-      var w=Math.max(1,ex-sx), h=Math.max(1,ey-sy);
-      var a=(d1.x-d0.x)/w, b=(d1.y-d0.y)/w, c=(d2.x-d0.x)/h, d=(d2.y-d0.y)/h;
-      ctx.setTransform(a,b,c,d,d0.x-a*sx-c*sy,d0.y-b*sx-d*sy);
-      ctx.drawImage(img,sx,sy,w,h,sx,sy,w,h);
+/* Warp perspektif per piksel: tiap piksel tujuan dipetakan balik lewat
+   homografi invers ke koordinat sumber, lalu warnanya diambil dengan
+   sampling bilinear. Cara lama membagi hasil menjadi grid sel yang digambar
+   affine satu-satu; batas antar sel menyisakan celah setipis rambut yang
+   memperlihatkan latar putih, sehingga hasil scan bergaris grid kotak-kotak
+   dan teks tampak robek di batas sel. Per piksel tidak ada batas sel, jadi
+   tidak ada celah. Pembilang/penyebut homografi diperbarui inkremental
+   sepanjang baris agar loop dalamnya tetap ringan di ekspor 300 DPI. */
+function warpQuad(ctx,img,srcQ,dstQ){
+  var dw=ctx.canvas.width,dh=ctx.canvas.height;
+  if(!dw||!dh||!img.width||!img.height)return;
+  var minX=Math.min(dstQ[0].x,dstQ[1].x,dstQ[2].x,dstQ[3].x);
+  var minY=Math.min(dstQ[0].y,dstQ[1].y,dstQ[2].y,dstQ[3].y);
+  var maxX=Math.max(dstQ[0].x,dstQ[1].x,dstQ[2].x,dstQ[3].x);
+  var maxY=Math.max(dstQ[0].y,dstQ[1].y,dstQ[2].y,dstQ[3].y);
+  var bx=Math.max(0,Math.floor(minX)),by=Math.max(0,Math.floor(minY));
+  var bw=Math.min(dw,Math.ceil(maxX))-bx,bh=Math.min(dh,Math.ceil(maxY))-by;
+  if(bw<1||bh<1)return;
+  /* tujuan persegi sejajar sumbu (jalur renderScan): semua piksel di kotak
+     pembatas terisi, tanpa uji dalam/keluar quad */
+  var rect=dstQ[0].x===minX&&dstQ[0].y===minY&&dstQ[1].x===maxX&&dstQ[1].y===minY&&
+           dstQ[2].x===maxX&&dstQ[2].y===maxY&&dstQ[3].x===minX&&dstQ[3].y===maxY;
+  /* Sumber jauh lebih besar dari tujuan (preview/thumbnail): perkecil dulu
+     dengan drawImage smoothing tinggi yang merata-ratakan area, karena
+     sampling bilinear satu titik akan aliasing. Target sisi quad sumber
+     sekitar 1,6x sisi tujuan; pengecilan bertahap separuh-separuh. */
+  var src=img,fxS=1,fyS=1;
+  var qW=(dist(srcQ[0],srcQ[1])+dist(srcQ[3],srcQ[2]))/2;
+  var qH=(dist(srcQ[0],srcQ[3])+dist(srcQ[1],srcQ[2]))/2;
+  var dW=(dist(dstQ[0],dstQ[1])+dist(dstQ[3],dstQ[2]))/2;
+  var dH=(dist(dstQ[0],dstQ[3])+dist(dstQ[1],dstQ[2]))/2;
+  var f=Math.min(1,1.6*Math.max(dW/Math.max(1,qW),dH/Math.max(1,qH)));
+  if(f<0.99){
+    var cur=img,cs=1;
+    while(cs/2>f&&cur.width>2&&cur.height>2){
+      var half=mkCanvas(cur.width/2,cur.height/2),hx=ctx2d(half);
+      hx.imageSmoothingEnabled=true;hx.imageSmoothingQuality='high';
+      hx.drawImage(cur,0,0,half.width,half.height);
+      cur=half;cs=cur.width/img.width;
+    }
+    var fin=mkCanvas(img.width*f,img.height*f),fx2=ctx2d(fin);
+    fx2.imageSmoothingEnabled=true;fx2.imageSmoothingQuality='high';
+    fx2.drawImage(cur,0,0,fin.width,fin.height);
+    src=fin;fxS=fin.width/img.width;fyS=fin.height/img.height;
+  }
+  var sq=srcQ.map(function(p){return{x:p.x*fxS,y:p.y*fyS}});
+  var H=computeHomography(dstQ,sq);
+  var sctx=src.getContext?src.getContext('2d',{willReadFrequently:true}):null;
+  if(!sctx){
+    var tmp=mkCanvas(src.width,src.height);
+    sctx=ctx2d(tmp);sctx.drawImage(src,0,0);src=tmp;
+  }
+  var sw=src.width,sh=src.height;
+  var sd=sctx.getImageData(0,0,sw,sh).data;
+  var out=rect?ctx.createImageData(bw,bh):ctx.getImageData(bx,by,bw,bh);
+  var od=out.data;
+  var h0=H[0],h1=H[1],h2=H[2],h3=H[3],h4=H[4],h5=H[5],h6=H[6],h7=H[7],h8=H[8];
+  var sw1=sw-1,sh1=sh-1,sw4=sw*4,fast=rect&&sw>1&&sh>1;
+  for(var y=0;y<bh;y++){
+    var Y=by+y+0.5,X0=bx+0.5;
+    var nx=h0*X0+h1*Y+h2,ny=h3*X0+h4*Y+h5,dn=h6*X0+h7*Y+h8;
+    var oi=y*bw*4;
+    for(var x=0;x<bw;x++,oi+=4){
+      if(!fast){
+        /* jalur umum: hanya piksel di dalam quad tujuan yang ditulis,
+           selebihnya latar yang sudah ada dibiarkan */
+        var X=bx+x+0.5,inside=true,sign=0,e;
+        for(e=0;e<4;e++){
+          var a=dstQ[e],b=dstQ[(e+1)%4];
+          var cross=(b.x-a.x)*(Y-a.y)-(b.y-a.y)*(X-a.x);
+          if(cross!==0){
+            var s=cross>0?1:-1;
+            if(sign===0)sign=s;
+            else if(s!==sign){inside=false;break}
+          }
+        }
+        if(!inside){nx+=h0;ny+=h3;dn+=h6;continue}
+      }
+      var inv=dn!==0?1/dn:0;
+      /* pusat piksel tujuan -> koordinat sumber; -0,5 mengubah ke ruang
+         indeks piksel (pusat piksel sumber di bilangan bulat) */
+      var u=nx*inv-0.5,v=ny*inv-0.5;
+      nx+=h0;ny+=h3;dn+=h6;
+      if(u<0)u=0;else if(u>sw1)u=sw1;
+      if(v<0)v=0;else if(v>sh1)v=sh1;
+      var x0=u|0,y0=v|0,fx=u-x0,fy=v-y0,x1,y1;
+      if(fast){
+        if(x0>=sw1){x0=sw-2;fx=1}
+        if(y0>=sh1){y0=sh-2;fy=1}
+        x1=x0+1;y1=y0+1;
+      }else{
+        x1=x0<sw1?x0+1:sw1;
+        y1=y0<sh1?y0+1:sh1;
+      }
+      var i00=(y0*sw+x0)*4,i10,i01,i11;
+      if(fast){i10=i00+4;i01=i00+sw4;i11=i01+4}
+      else{i10=(y0*sw+x1)*4;i01=(y1*sw+x0)*4;i11=(y1*sw+x1)*4}
+      var w00=(1-fx)*(1-fy),w10=fx*(1-fy),w01=(1-fx)*fy,w11=fx*fy;
+      var r=sd[i00]*w00+sd[i10]*w10+sd[i01]*w01+sd[i11]*w11;
+      var g=sd[i00+1]*w00+sd[i10+1]*w10+sd[i01+1]*w01+sd[i11+1]*w11;
+      var bl=sd[i00+2]*w00+sd[i10+2]*w10+sd[i01+2]*w01+sd[i11+2]*w11;
+      var al=sd[i00+3]*w00+sd[i10+3]*w10+sd[i01+3]*w01+sd[i11+3]*w11;
+      if(al<254){ /* komposit di atas putih, sama seperti latar hasil */
+        var a01=al/255,bg=255*(1-a01);
+        r=r*a01+bg;g=g*a01+bg;bl=bl*a01+bg;
+      }
+      od[oi]=r;od[oi+1]=g;od[oi+2]=bl;od[oi+3]=255;
     }
   }
-  ctx.restore();
+  ctx.putImageData(out,bx,by);
 }
 function quadArea(q){var s=0,i;for(i=0;i<4;i++){var a=q[i],b=q[(i+1)%4];s+=a.x*b.y-b.x*a.y}return Math.abs(s)/2}
 function isConvex(q){
@@ -683,7 +771,7 @@ function renderScan(page,maxLong,skipFilter){
   var out=mkCanvas(wPx*scale,hPx*scale),cx=ctx2d(out);
   cx.fillStyle='#fff';cx.fillRect(0,0,out.width,out.height);
   var dst=[{x:0,y:0},{x:out.width,y:0},{x:out.width,y:out.height},{x:0,y:out.height}];
-  warpQuad(cx,rot,q,dst,clamp(Math.round(Math.max(out.width,out.height)/28),16,56));
+  warpQuad(cx,rot,q,dst);
   return processCanvas(out,page,skipFilter);
 }
 /* susun hasil ke kertas putih; dpi menentukan resolusi */
@@ -1576,6 +1664,7 @@ window.__scanner={
   select:function(i){selectPage(i)},
   setView:function(v){view=v;refreshAll()},
   compose:function(i,dpi){return composePage(pages[i],dpi||300,false)},
+  warpQuad:warpQuad,
   exportPdf:exportPdf,
   buildPdf:buildPdf
 };
