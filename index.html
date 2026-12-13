@@ -32,6 +32,9 @@
     --overlay:oklch(17% 0.012 60 / 0.72);
     --disabled-bg:var(--color-paper-3); --disabled-ink:var(--color-muted);
     --cut-line:rgba(15,23,42,0.30); --guide-eye:rgba(200,30,30,.9); --brush-tint:rgba(220,38,38,.28);
+    --curve-bg:oklch(23% 0.01 60); --curve-grid:oklch(37% 0.01 60);
+    --curve-line:#f5f2ea; --curve-hist:oklch(78% 0.02 80 / 0.34);
+    --curve-r:#ff6b5e; --curve-g:#51cf66; --curve-b:#4dabf7;
   }
   @media (prefers-color-scheme: dark){
     :root{
@@ -43,6 +46,7 @@
       --thumb-bg:oklch(26% 0.016 60);
       --ok:oklch(76% 0.14 150); --warn:oklch(80% 0.13 75); --bad:oklch(74% 0.16 27);
       --overlay:oklch(8% 0.01 60 / 0.78);
+      --curve-bg:oklch(19% 0.01 60); --curve-grid:oklch(32% 0.01 60);
     }
   }
   *{box-sizing:border-box}
@@ -218,20 +222,21 @@
   .toast.show{opacity:1;transform:translate(-50%,0)}
   .hidden-file{display:none}
 
-  .edit-overlay,.brush-overlay,.print-overlay{
+  .edit-overlay,.brush-overlay,.print-overlay,.curve-overlay{
     position:fixed;inset:0;z-index:60;background:var(--overlay);
     display:none;align-items:flex-start;justify-content:center;overflow-y:auto;
     padding:16px 12px calc(16px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));
   }
   .edit-overlay{z-index:55}
+  .curve-overlay{z-index:65}
   .print-overlay{z-index:70}
-  .edit-overlay.show,.brush-overlay.show,.print-overlay.show{display:flex}
+  .edit-overlay.show,.brush-overlay.show,.print-overlay.show,.curve-overlay.show{display:flex}
   body.modal-open{overflow:hidden}
-  .edit-panel,.brush-panel,.print-panel{background:var(--color-paper);color:var(--color-ink);border-radius:0;
+  .edit-panel,.brush-panel,.print-panel,.curve-panel{background:var(--color-paper);color:var(--color-ink);border-radius:0;
     border-top:3px double var(--color-rule-2);padding:24px;max-width:680px;width:100%}
   .print-panel{max-width:640px}
-  .edit-panel h2,.brush-panel h2,.print-panel h2{font-size:32px;margin:0 0 8px}
-  .edit-panel .sub,.brush-panel .sub,.print-panel .sub{color:var(--color-muted);font-size:13.5px;line-height:1.65;margin:0 0 16px}
+  .edit-panel h2,.brush-panel h2,.print-panel h2,.curve-panel h2{font-size:32px;margin:0 0 8px}
+  .edit-panel .sub,.brush-panel .sub,.print-panel .sub,.curve-panel .sub{color:var(--color-muted);font-size:13.5px;line-height:1.65;margin:0 0 16px}
   .brush-canvas-wrap{display:flex;justify-content:center;background:var(--color-paper-2);
     border:1px solid var(--color-rule);border-radius:0;padding:16px}
   #brushCanvas{max-width:100%;height:auto;border-radius:0;touch-action:none;cursor:crosshair;
@@ -307,6 +312,7 @@
     body.print-ready .app,
     body.print-ready .edit-overlay,
     body.print-ready .brush-overlay,
+    body.print-ready .curve-overlay,
     body.print-ready .print-overlay,
     body.print-ready #sidebar,
     body.print-ready #sideVeil,
@@ -617,6 +623,74 @@
     #sidebar .brand-print{margin-top:2px;font-size:8.5px;letter-spacing:0.4em}
   }
   @media (prefers-reduced-motion:reduce){#sidebar,#sideVeil{transition:none}}
+
+  /* ===== Adjustment Curves =====
+     Curves tinggal di jendela popup tersendiri (dibuka dari tombol
+     di Edit Image) karena layout Edit Image tidak cukup lega untuk
+     grafiknya. Di popup: pratinjau foto di kiri, grafik kurva besar
+     di kanan, OK/Cancel di bawah seperti dialog Curves referensi
+     pengguna. Grafik gelap dengan histogram foto, grid, dan titik
+     yang bisa ditambah/digeser/dihapus; bilah gradasi hitam-putih
+     di kiri dan bawah menunjukkan arah Input (mendatar) dan
+     Output (tegak). */
+  .curve-overlay{padding:10px}
+  .curve-panel{max-width:900px;width:100%;padding:0;display:flex;flex-direction:column;
+    max-height:calc(100dvh - 20px - max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+  .curve-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;
+    padding:14px 18px 10px;border-bottom:1px solid var(--color-rule)}
+  .curve-panel h2{font-size:23px;margin:0}
+  .curve-panel-head .sub{margin:2px 0 0;font-size:11.5px}
+  .curve-close{flex:none;width:32px;height:32px}
+  .curve-close svg{width:16px;height:16px}
+  .curve-panel-body{overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1;min-height:0;
+    padding:16px 18px;display:grid;grid-template-columns:minmax(220px,340px) minmax(0,1fr);
+    gap:14px 30px;align-items:start}
+  .curve-preview-col{min-width:0}
+  .curve-preview-wrap{display:flex;justify-content:center;background:var(--color-paper-2);
+    border:1px solid var(--color-rule);border-radius:0;padding:12px}
+  #curvePreviewCanvas{max-width:100%;max-height:calc(100dvh - 250px);width:auto;height:auto;
+    display:block;outline:1px solid var(--color-rule-2);background:var(--sheet)}
+  .curve-preview-col .hint{text-align:center}
+  .curve-controls-col{min-width:0}
+  .curve-panel-foot{display:flex;gap:8px;justify-content:flex-end;align-items:center;
+    padding:10px 18px calc(10px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));
+    border-top:3px double var(--color-rule-2)}
+  .curve-panel-foot .btn{min-width:110px}
+  .curve-status{margin-top:6px}
+  .curve-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-bottom:8px}
+  .curve-head label.lbl{margin-top:0}
+  .curve-graph{display:grid;grid-template-columns:10px minmax(0,1fr);
+    grid-template-rows:minmax(0,1fr) 10px;gap:4px;
+    max-width:min(460px,max(240px,calc(100dvh - 385px)));margin:0 auto}
+  @media (max-width:760px){
+    /* HP: popup Curves layar penuh, pratinjau di atas, grafik di
+       bawahnya; isi bergulir di dalam panel, tanpa overflow. */
+    .curve-overlay{padding:0}
+    .curve-panel{max-width:none;height:100dvh;max-height:none;border-top:0}
+    .curve-panel-head{padding:12px 14px 8px}
+    .curve-panel h2{font-size:20px}
+    .curve-panel-body{grid-template-columns:minmax(0,1fr);gap:10px;padding:12px 14px}
+    .curve-preview-wrap{padding:8px}
+    #curvePreviewCanvas{max-height:30dvh}
+    .curve-graph{max-width:min(100%,420px)}
+    .curve-panel-foot{padding:10px 14px calc(10px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+    .curve-panel-foot .btn{flex:1;min-width:0}
+  }
+  .curve-bar-v{background:linear-gradient(to top,#000,#fff);border:1px solid var(--color-rule)}
+  .curve-bar-h{grid-column:2;background:linear-gradient(to right,#000,#fff);border:1px solid var(--color-rule)}
+  #curveCanvas{width:100%;height:auto;aspect-ratio:1;display:block;touch-action:none;
+    cursor:crosshair;background:var(--curve-bg);outline:1px solid var(--color-rule-2)}
+  #curveCanvas:focus-visible{outline:2px solid var(--color-focus);outline-offset:2px}
+  .curve-io{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;
+    gap:8px;align-items:end;margin-top:8px}
+  .curve-io label.lbl{margin:0 0 4px}
+  .curve-toggles{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;margin-top:6px}
+  .curve-toggles label{display:inline-flex;align-items:center;gap:6px;font-size:12px;
+    font-weight:500;cursor:pointer;min-height:32px}
+  .curve-toggles input[type="checkbox"]{width:16px;height:16px;margin:0;accent-color:var(--color-accent)}
+  .curve-toggles .btn{margin-left:auto}
+  .adjust-title{font-size:11px;font-weight:600;color:var(--color-ink-2);margin:14px 0 4px;
+    padding-top:10px;border-top:1px solid var(--color-rule)}
 </style>
 </head>
 <body>
@@ -869,16 +943,92 @@
         </div>
         <p class="hint" id="frameHint">Di luar foto, ukuran foto tetap.</p>
         </section>
-        <section class="edit-sec edit-sec-color" aria-label="Penyesuaian warna">
-<h3>Penyesuaian warna</h3>
+        <section class="edit-sec edit-sec-color" aria-label="Curves dan penyesuaian warna">
+<h3>Warna</h3>
+        <button class="btn block" id="btnOpenCurves" type="button" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 21C8 21 10 3 21 3"/><path d="M3 3h18v18H3z" stroke-dasharray="3 4"/></svg>
+          Adjustment Curves…
+        </button>
+        <p class="hint curve-status" id="curveStatus" role="status">Kurva normal.</p>
+        <div class="adjust-title">Warna lain</div>
         <div id="adjustSliders"></div>
-        <button class="btn small" id="btnResetAdjust" type="button">Reset warna</button>
+        <button class="btn small" id="btnResetAdjust" type="button">Reset slider warna</button>
         </section>
       </div>
     </div>
     <div class="edit-foot">
       <button class="btn small" id="btnReplacePhoto2" type="button">Ganti foto</button>
       <button class="btn primary" id="btnEditDone" type="button">Selesai</button>
+    </div>
+  </div>
+</div>
+<div class="curve-overlay" id="curveOverlay" role="dialog" aria-modal="true" aria-labelledby="hCurve">
+  <div class="curve-panel">
+    <div class="curve-panel-head">
+      <div>
+        <h2 id="hCurve">Curves</h2>
+        <p class="sub" id="curveName"></p>
+      </div>
+      <button class="icon-btn curve-close" id="btnCurveClose" type="button" aria-label="Cancel, tutup Curves tanpa menerapkan perubahan">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="curve-panel-body">
+      <div class="curve-preview-col">
+        <div class="curve-preview-wrap"><canvas id="curvePreviewCanvas" width="360" height="480" aria-label="Pratinjau foto dengan kurva yang sedang diatur"></canvas></div>
+        <p class="hint">Matikan Preview untuk membandingkan sebelum kurva.</p>
+      </div>
+      <div class="curve-controls-col">
+        <div class="curve-head">
+          <div>
+            <label class="lbl" for="curveChannel">Channel</label>
+            <select id="curveChannel" aria-label="Channel kurva">
+              <option value="rgb" selected>RGB</option>
+              <option value="r">Merah (R)</option>
+              <option value="g">Hijau (G)</option>
+              <option value="b">Biru (B)</option>
+            </select>
+          </div>
+          <div>
+            <label class="lbl" for="curvePreset">Preset</label>
+            <select id="curvePreset" aria-label="Preset kurva">
+              <option value="" selected>Pilih preset…</option>
+              <option value="normal">Normal</option>
+              <option value="cerah">Lebih cerah</option>
+              <option value="bayangan">Bayangan terang</option>
+              <option value="kontras">Kontras (S)</option>
+              <option value="pudar">Pudar</option>
+            </select>
+          </div>
+        </div>
+        <div class="curve-graph">
+          <div class="curve-bar-v" aria-hidden="true"></div>
+          <canvas id="curveCanvas" width="512" height="512" tabindex="0"
+            aria-label="Grafik kurva. Klik untuk menambah titik, seret titik untuk menggeser, seret keluar atau tekan Delete untuk menghapus titik. Tombol panah menggeser titik terpilih."></canvas>
+          <div class="curve-bar-h" aria-hidden="true"></div>
+        </div>
+        <div class="curve-io">
+          <div>
+            <label class="lbl" for="curveInput">Input</label>
+            <input type="number" id="curveInput" min="0" max="255" step="1" value="128">
+          </div>
+          <div>
+            <label class="lbl" for="curveOutput">Output</label>
+            <input type="number" id="curveOutput" min="0" max="255" step="1" value="128">
+          </div>
+          <button class="btn small" id="btnCurveDelete" type="button">Hapus titik</button>
+        </div>
+        <p class="hint">Klik grafik: tambah titik · seret: geser · seret keluar / Ctrl-klik / Delete: hapus.</p>
+        <div class="curve-toggles">
+          <label><input type="checkbox" id="curveSmooth" checked> Smooth</label>
+          <label><input type="checkbox" id="curvePreview" checked> Preview</label>
+          <button class="btn small" id="btnCurveReset" type="button">Reset kurva</button>
+        </div>
+      </div>
+    </div>
+    <div class="curve-panel-foot">
+      <button class="btn" id="btnCurveCancel" type="button">Cancel</button>
+      <button class="btn primary" id="btnCurveOk" type="button">OK</button>
     </div>
   </div>
 </div>
@@ -933,7 +1083,9 @@ var TOK = (function(){
   function v(n){ return cs.getPropertyValue(n).trim(); }
   return {sheet:v("--sheet"), checker:v("--checker"), cutLine:v("--cut-line"),
     muted:v("--color-muted"), paper2:v("--color-paper-2"), rule2:v("--color-rule-2"),
-    accent:v("--color-accent"), guideEye:v("--guide-eye"), brushTint:v("--brush-tint")};
+    accent:v("--color-accent"), guideEye:v("--guide-eye"), brushTint:v("--brush-tint"),
+    curveBg:v("--curve-bg"), curveGrid:v("--curve-grid"), curveLine:v("--curve-line"),
+    curveHist:v("--curve-hist"), curveR:v("--curve-r"), curveG:v("--curve-g"), curveB:v("--curve-b")};
 })();
 var MM300 = 300/25.4; // px per mm at 300 DPI
 
@@ -966,9 +1118,10 @@ var BG_OPTIONS = [
   {key:"transparan", label:"Transparan"},
   {key:"custom", label:"Pilih warna"}
 ];
+/* Kecerahan dan kontras tidak lagi memakai slider: keduanya diatur
+   lewat Adjustment Curves per grup (lihat panel Curves), yang jauh
+   lebih presisi untuk bayangan, midtone, dan highlight. */
 var ADJUSTS = [
-  {key:"brightness", label:"Kecerahan", min:50, max:150, def:100, unit:"%"},
-  {key:"contrast", label:"Kontras", min:50, max:150, def:100, unit:"%"},
   {key:"saturation", label:"Saturasi", min:0, max:200, def:100, unit:"%"},
   {key:"hue", label:"Geser warna", min:-60, max:60, def:0, unit:"°"},
   {key:"warmth", label:"Kehangatan", min:0, max:100, def:0, unit:"%"},
@@ -1009,7 +1162,7 @@ function newGroup(name, source, srcW, srcH, thumbUrl){
     sizeKey: "3x4", wMm: 30, hMm: 40, count: 1,
     frameMm: clamp(Number(state.frameAll) || 0, 0, 4),
     zoom: 1, ox: 0, oy: 0, rot: 0, flip: false,
-    adj: {}
+    adj: {}, curves: defaultCurves()
   };
   ADJUSTS.forEach(function(a){ g.adj[a.key] = a.def; });
   return g;
@@ -1061,8 +1214,139 @@ function layoutPages(){
 /* ---------- Menggambar satu foto ---------- */
 function filterString(g){
   var a = g.adj;
-  return "brightness(" + a.brightness + "%) contrast(" + a.contrast + "%) saturate(" + a.saturation +
+  return "saturate(" + a.saturation +
     "%) hue-rotate(" + a.hue + "deg) sepia(" + (a.warmth*0.55) + "%) grayscale(" + a.grayscale + "%)";
+}
+
+/* ---------- Adjustment Curves ----------
+   Kurva per grup untuk channel RGB (gabungan) dan R/G/B sendiri.
+   Titik-titiknya [input, output] 0-255; ujung kiri/kanan selalu ada
+   (x tetap 0 dan 255, y bebas), titik tengah bebas digeser.
+   Interpolasi Smooth memakai kubik monoton (Fritsch-Carlson) supaya
+   kurva halus tanpa gelombang berlebih; tanpa Smooth garis lurus
+   antar titik. Hasilnya tabel 256 tingkat (LUT) per channel:
+   LUT akhir = kurva channel setelah kurva RGB, jadi RGB menggeser
+   kecerahan keseluruhan lalu R/G/B menyeimbangkan warnanya.
+   LUT diterapkan di drawPhoto, satu-satunya jalur menggambar foto,
+   sehingga preview lembar, crop, ekspor JPG/PNG/PDF, foto satuan,
+   dan print memakai hasil kurva yang sama persis. Background warna
+   pilihan tidak ikut berubah: yang dikurva hanya fotonya. */
+var CURVE_CHANNELS = ["rgb", "r", "g", "b"];
+var CURVE_MAX_POINTS = 16;
+/* Preview kurva bisa dimatikan sementara di popup Curves untuk
+   membandingkan sebelum/sesudah; ekspor dan print selalu memakai
+   kurva (drawPhoto memeriksa forExport). */
+var curvePreviewOn = true;
+function defaultCurves(){
+  return {rgb: [[0,0],[128,128],[255,255]],
+          r: [[0,0],[255,255]], g: [[0,0],[255,255]], b: [[0,0],[255,255]],
+          smooth: true};
+}
+function sanitizeCurves(c){
+  var out = defaultCurves();
+  if (!c || typeof c !== "object") return out;
+  out.smooth = c.smooth !== false;
+  CURVE_CHANNELS.forEach(function(ch){
+    var raw = Array.isArray(c[ch]) ? c[ch] : [], clean = [];
+    raw.forEach(function(pt){
+      if (Array.isArray(pt) && isFinite(pt[0]) && isFinite(pt[1])){
+        clean.push([clamp(Math.round(pt[0]), 0, 255), clamp(Math.round(pt[1]), 0, 255)]);
+      }
+    });
+    clean.sort(function(a, b){ return a[0] - b[0]; });
+    var ded = [];
+    clean.forEach(function(pt){
+      if (ded.length && ded[ded.length-1][0] === pt[0]) ded[ded.length-1] = pt;
+      else ded.push(pt);
+    });
+    if (!ded.length || ded[0][0] !== 0) ded.unshift([0, ded.length ? ded[0][1] : 0]);
+    if (ded[ded.length-1][0] !== 255) ded.push([255, ded[ded.length-1][1]]);
+    if (ded.length > CURVE_MAX_POINTS){
+      ded = ded.slice(0, CURVE_MAX_POINTS - 1).concat([ded[ded.length-1]]);
+    }
+    out[ch] = ded;
+  });
+  return out;
+}
+function buildCurveLUT(points, smooth){
+  var lut = new Uint8ClampedArray(256), n = points.length, i, x;
+  if (!smooth || n < 3){
+    var seg = 0;
+    for (x = 0; x < 256; x++){
+      while (seg < n - 2 && x > points[seg+1][0]) seg++;
+      var x0 = points[seg][0], y0 = points[seg][1];
+      var x1 = points[seg+1][0], y1 = points[seg+1][1];
+      lut[x] = x1 === x0 ? y1 : y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+    }
+    return lut;
+  }
+  var dx = [], slope = [], tan = [];
+  for (i = 0; i < n - 1; i++){
+    dx[i] = Math.max(1, points[i+1][0] - points[i][0]);
+    slope[i] = (points[i+1][1] - points[i][1]) / dx[i];
+  }
+  tan[0] = slope[0]; tan[n-1] = slope[n-2];
+  for (i = 1; i < n - 1; i++){
+    tan[i] = slope[i-1] * slope[i] <= 0 ? 0 : (slope[i-1] + slope[i]) / 2;
+  }
+  for (i = 0; i < n - 1; i++){
+    if (slope[i] === 0){ tan[i] = 0; tan[i+1] = 0; continue; }
+    var alpha = tan[i] / slope[i], beta = tan[i+1] / slope[i];
+    var s2 = alpha*alpha + beta*beta;
+    if (s2 > 9){
+      var tau = 3 / Math.sqrt(s2);
+      tan[i] = tau * alpha * slope[i];
+      tan[i+1] = tau * beta * slope[i];
+    }
+  }
+  var sgm = 0;
+  for (x = 0; x < 256; x++){
+    while (sgm < n - 2 && x > points[sgm+1][0]) sgm++;
+    var h = dx[sgm], t = (x - points[sgm][0]) / h, t2 = t*t, t3 = t2*t;
+    lut[x] = (2*t3 - 3*t2 + 1) * points[sgm][1] +
+             (t3 - 2*t2 + t) * h * tan[sgm] +
+             (-2*t3 + 3*t2) * points[sgm+1][1] +
+             (t3 - t2) * h * tan[sgm+1];
+  }
+  return lut;
+}
+function curvesAreIdentity(c){
+  return CURVE_CHANNELS.every(function(ch){
+    return c[ch].every(function(pt){ return pt[0] === pt[1]; });
+  });
+}
+/* LUT gabungan per channel, di-cache per grup; null bila diagonal
+   (foto digambar langsung tanpa proses piksel). */
+function curveLuts(g){
+  if (!g.curves) g.curves = defaultCurves();
+  var sig = JSON.stringify(g.curves);
+  if (g._curveSig === sig) return g._curveLuts;
+  g._curveSig = sig;
+  if (curvesAreIdentity(g.curves)){ g._curveLuts = null; return null; }
+  var rgb = buildCurveLUT(g.curves.rgb, g.curves.smooth);
+  var per = {
+    r: buildCurveLUT(g.curves.r, g.curves.smooth),
+    g: buildCurveLUT(g.curves.g, g.curves.smooth),
+    b: buildCurveLUT(g.curves.b, g.curves.smooth)
+  };
+  var out = {r: new Uint8ClampedArray(256), g: new Uint8ClampedArray(256), b: new Uint8ClampedArray(256)};
+  for (var i = 0; i < 256; i++){
+    out.r[i] = per.r[rgb[i]];
+    out.g[i] = per.g[rgb[i]];
+    out.b[i] = per.b[rgb[i]];
+  }
+  g._curveLuts = out;
+  return out;
+}
+var curveTemp = null;
+function applyCurveLuts(tctx, w, h, luts){
+  var img = tctx.getImageData(0, 0, w, h), d = img.data;
+  var lr = luts.r, lg = luts.g, lb = luts.b;
+  for (var i = 0; i < d.length; i += 4){
+    if (d[i+3] === 0) continue;
+    d[i] = lr[d[i]]; d[i+1] = lg[d[i+1]]; d[i+2] = lb[d[i+2]];
+  }
+  tctx.putImageData(img, 0, 0);
 }
 function cropDrawSize(g, wMm, hMm){
   var src = (g.cutout && g.bg !== "asli") ? g.cutout : g.source;
@@ -1104,13 +1388,45 @@ function drawPhoto(ctx, g, xMm, yMm, wMm, hMm, pxPerMm, forExport, allowTranspar
   var maxShiftX = Math.max(0, (d.dw - iw)/2), maxShiftY = Math.max(0, (d.dh - ih)/2);
   var cxMm = ix + iw/2 + clamp(g.ox, -1, 1) * maxShiftX;
   var cyMm = iy + ih/2 + clamp(g.oy, -1, 1) * maxShiftY;
-  ctx.translate(cxMm*pxPerMm, cyMm*pxPerMm);
-  ctx.rotate(g.rot * Math.PI/180);
-  if (g.flip) ctx.scale(-1, 1);
-  try { ctx.filter = filterString(g); } catch(e){}
-  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(d.src, -d.dw*pxPerMm/2, -d.dh*pxPerMm/2, d.dw*pxPerMm, d.dh*pxPerMm);
-  try { ctx.filter = "none"; } catch(e){}
+  var luts = (forExport || curvePreviewOn) ? curveLuts(g) : null;
+  if (!luts){
+    ctx.translate(cxMm*pxPerMm, cyMm*pxPerMm);
+    ctx.rotate(g.rot * Math.PI/180);
+    if (g.flip) ctx.scale(-1, 1);
+    try { ctx.filter = filterString(g); } catch(e){}
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(d.src, -d.dw*pxPerMm/2, -d.dh*pxPerMm/2, d.dw*pxPerMm, d.dh*pxPerMm);
+    try { ctx.filter = "none"; } catch(e){}
+  } else {
+    /* Foto digambar dulu ke kanvas sementara persis seukuran area
+       foto pada resolusi tujuan (preview kecil, ekspor 300 DPI),
+       LUT kurva diterapkan per piksel, lalu ditempel di atas
+       background. Alpha tidak diubah, jadi tepi potongan AI dan
+       transparansi tetap utuh dan warna background pilihan tidak
+       ikut bergeser. */
+    var tw = Math.max(1, Math.round(iw*pxPerMm));
+    var th = Math.max(1, Math.round(ih*pxPerMm));
+    if (!curveTemp){
+      curveTemp = document.createElement("canvas");
+      curveTemp.getContext("2d", {willReadFrequently: true});
+    }
+    if (curveTemp.width !== tw || curveTemp.height !== th){
+      curveTemp.width = tw; curveTemp.height = th;
+    }
+    var tctx = curveTemp.getContext("2d", {willReadFrequently: true});
+    tctx.clearRect(0, 0, tw, th);
+    tctx.save();
+    tctx.translate((cxMm - ix)*pxPerMm, (cyMm - iy)*pxPerMm);
+    tctx.rotate(g.rot * Math.PI/180);
+    if (g.flip) tctx.scale(-1, 1);
+    try { tctx.filter = filterString(g); } catch(e){}
+    tctx.imageSmoothingEnabled = true; tctx.imageSmoothingQuality = "high";
+    tctx.drawImage(d.src, -d.dw*pxPerMm/2, -d.dh*pxPerMm/2, d.dw*pxPerMm, d.dh*pxPerMm);
+    try { tctx.filter = "none"; } catch(e){}
+    tctx.restore();
+    applyCurveLuts(tctx, tw, th, luts);
+    ctx.drawImage(curveTemp, ix*pxPerMm, iy*pxPerMm, iw*pxPerMm, ih*pxPerMm);
+  }
   ctx.restore();
 }
 function effectiveDpi(g){
@@ -1294,6 +1610,7 @@ function renderGroups(){
           var copy = newGroup(g.name + " (salinan)", g.source, g.srcW, g.srcH, g.thumbUrl);
           ["bg","bgCustom","sizeKey","wMm","hMm","count","frameMm","zoom","ox","oy","rot","flip"].forEach(function(k){ copy[k] = g[k]; });
           copy.adj = Object.assign({}, g.adj);
+          copy.curves = sanitizeCurves(g.curves);
           copy.cutout = g.cutout; copy.cutoutUrl = g.cutoutUrl;
           copy.cutBase = g.cutBase; copy.cutWork = g.cutWork; copy.edgeShift = g.edgeShift;
           copy.cutAlpha = g.cutAlpha ? new Uint8ClampedArray(g.cutAlpha) : null;
@@ -1421,6 +1738,9 @@ function renderCrop(){
           : dpi >= 150 ? "agak lembut"
           : "buram — kecilkan zoom";
   $("dpiBadge").innerHTML = '<span class="badge ' + cls + '">±' + dpi + ' DPI · ' + msg + "</span>";
+  /* Popup Curves terbuka: pratinjau fotonya mengikuti setiap
+     perubahan kurva lewat jalur render yang sama. */
+  if ($("curveOverlay").classList.contains("show")) renderCurvePreview();
 }
 
 function renderAll(){ renderGroups(); renderSheet(); renderCrop(); }
@@ -1440,6 +1760,7 @@ function updateFrameHint(g){
 var editOpener = null;
 function openEdit(opener){
   if (!selected()){ toast("Tambahkan foto dulu"); return; }
+  curvePreviewOn = true;
   editOpener = opener || document.activeElement;
   syncEditor(); renderCrop();
   var ov = $("editOverlay");
@@ -1450,6 +1771,7 @@ function openEdit(opener){
 function closeEdit(){
   var ov = $("editOverlay");
   if (!ov.classList.contains("show")) return;
+  curvePreviewOn = true;
   ov.classList.remove("show");
   document.body.classList.remove("modal-open");
   syncEditor(); renderAll();
@@ -1461,7 +1783,8 @@ function closeEdit(){
 /* ---------- Sinkron editor dengan grup terpilih ---------- */
 var EDIT_CONTROL_IDS = ["btnEditImage","btnReplacePhoto","btnReplacePhoto2","btnAiBg","btnSolidBg","solidTol","sizePreset",
   "sizeW","sizeH","countInput","btnFillSheet","frameRange","zoomRange","rotRange",
-  "btnGuide","btnFlip","btnResetCrop","btnResetAdjust","edgeShift","btnBrush"];
+  "btnGuide","btnFlip","btnResetCrop","btnResetAdjust","edgeShift","btnBrush",
+  "btnOpenCurves"];
 function setEditEnabled(enabled){
   EDIT_CONTROL_IDS.forEach(function(id){ var el = $(id); if (el) el.disabled = !enabled; });
   document.querySelectorAll("#bgSwatches button, #bgSwatches input, #adjustSliders input")
@@ -1476,6 +1799,7 @@ function syncEditor(){
     $("edgeTools").style.display = "none";
     updateFrameHint(null);
     setBgStatus("", "");
+    syncCurveUI();
     return;
   }
   $("editName").textContent = g.name + " · " + g.srcW + " × " + g.srcH + " px";
@@ -1502,6 +1826,7 @@ function syncEditor(){
     $("adj_" + a.key).value = g.adj[a.key];
     $("adjOut_" + a.key).textContent = g.adj[a.key] + a.unit;
   });
+  syncCurveUI();
   if (g.bg !== "asli" && !g.cutout){
     setBgStatus("warn", "Background belum dipotong — tekan tombol di atas.");
   } else if (g.cutout){
@@ -2546,13 +2871,13 @@ if (window.matchMedia){
 /* ---------- Preset ---------- */
 function exportPreset(){
   var data = {
-    app: "pas-foto", version: 1,
+    app: "pas-foto", version: 2,
     paper: {key: state.paperKey, w: state.paperW, h: state.paperH, orient: state.orient,
             margin: state.margin, gap: state.gap, frameAll: state.frameAll,
             cutStyle: state.cutStyle, pack: state.pack},
     groups: state.groups.map(function(g){
       return {name: g.name, bg: g.bg, bgCustom: g.bgCustom, sizeKey: g.sizeKey, wMm: g.wMm, hMm: g.hMm,
-              count: g.count, frameMm: g.frameMm, zoom: g.zoom, ox: g.ox, oy: g.oy, rot: g.rot, flip: g.flip, adj: g.adj};
+              count: g.count, frameMm: g.frameMm, zoom: g.zoom, ox: g.ox, oy: g.oy, rot: g.rot, flip: g.flip, adj: g.adj, curves: g.curves};
     })
   };
   downloadBlob(new Blob([JSON.stringify(data, null, 2)], {type: "application/json"}), "preset-pas-foto.json");
@@ -2579,6 +2904,7 @@ function importPreset(file){
       });
       g.frameMm = clamp(Number(g.frameMm) || 0, 0, 4);
       if (sg.adj) g.adj = Object.assign({}, g.adj, sg.adj);
+      if (sg.curves) g.curves = sanitizeCurves(sg.curves);
     });
     syncPaperControls(); syncEditor(); renderAll();
     toast("Preset dimuat");
@@ -2600,8 +2926,420 @@ function syncPaperControls(){
   $("cutStyle").value = state.cutStyle;
 }
 
+
+/* ---------- Popup Curves tersendiri ----------
+   Dibuka dari tombol Adjustment Curves di Edit Image, karena layout
+   Edit Image tidak cukup lega untuk grafiknya. Grafik dengan
+   histogram foto sebagai latar: klik menambah titik, seret
+   menggesernya, seret jauh keluar grafik / Ctrl-klik / tombol
+   Delete menghapus titik tengah (ujung tidak bisa dihapus, hanya
+   digeser naik-turun untuk titik hitam/putih). Input/Output adalah
+   nilai titik terpilih. Selama popup terbuka perubahan langsung
+   terlihat di pratinjau foto di samping grafik (dan pratinjau
+   crop/lembar di belakangnya); Preview mematikan kurva sementara
+   untuk membandingkan, tanpa mengubah hasil ekspor/cetak.
+   OK menerapkan kurva dan kembali ke Edit Image; Cancel (termasuk
+   tombol ×, klik latar, dan Escape) membuang perubahan yang dibuat
+   di popup ini saja, pengaturan lain tetap utuh. */
+var curveUI = {channel: "rgb", sel: 1};
+var curveDrag = null;
+var curveSession = null;
+function copyCurves(c){ return JSON.parse(JSON.stringify(sanitizeCurves(c))); }
+function openCurves(){
+  var g = selected();
+  if (!g){ toast("Tambahkan foto dulu"); return; }
+  if (!g.curves) g.curves = defaultCurves();
+  curveSession = {group: g, before: copyCurves(g.curves),
+    channel: curveUI.channel, sel: curveUI.sel, preset: $("curvePreset").value};
+  curvePreviewOn = true;
+  $("curveName").textContent = g.name + " · " + g.srcW + " × " + g.srcH + " px";
+  var ov = $("curveOverlay");
+  ov.classList.add("show"); ov.scrollTop = 0;
+  document.body.classList.add("modal-open");
+  syncCurveUI(); renderCurvePreview();
+  $("curveCanvas").focus({preventScroll: true});
+}
+function closeCurves(apply){
+  if (!curveSession) return;
+  var g = curveSession.group;
+  if (!apply){
+    g.curves = curveSession.before;
+    curveUI.channel = curveSession.channel;
+    curveUI.sel = curveSession.sel;
+    $("curvePreset").value = curveSession.preset;
+  }
+  curveSession = null;
+  curveDrag = null;
+  curvePreviewOn = true;
+  $("curveOverlay").classList.remove("show");
+  /* Edit Image masih terbuka di belakangnya, jadi modal-open tetap. */
+  syncCurveUI(); renderCrop(); renderSheet();
+  $("btnOpenCurves").focus();
+}
+/* Pratinjau foto di popup Curves digambar drawPhoto yang sama
+   dengan pratinjau lembar, ekspor, dan print, jadi hasil kurva
+   yang terlihat di sini persis hasil akhirnya. */
+function renderCurvePreview(){
+  var g = curveSession ? curveSession.group : selected();
+  var canvas = $("curvePreviewCanvas");
+  if (!g || !canvas) return;
+  var outer = outerSize(g);
+  var wPx = 360, hPx = Math.round(clamp(360 * outer.h / outer.w, 180, 520));
+  if (canvas.width !== wPx || canvas.height !== hPx){ canvas.width = wPx; canvas.height = hPx; }
+  var ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, wPx, hPx);
+  drawPhoto(ctx, g, 0, 0, outer.w, outer.h, wPx / outer.w, false);
+  ctx.save();
+  ctx.strokeStyle = TOK.rule2; ctx.lineWidth = 1;
+  ctx.strokeRect(0.5, 0.5, wPx - 1, hPx - 1);
+  ctx.restore();
+}
+var curveCropQueued = false, curveSheetTimer = null;
+var CURVE_PRESETS = {
+  normal: [[0,0],[128,128],[255,255]],
+  cerah: [[0,0],[64,86],[128,152],[192,210],[255,255]],
+  bayangan: [[0,20],[64,94],[128,148],[192,206],[255,255]],
+  kontras: [[0,0],[64,46],[128,128],[192,210],[255,255]],
+  pudar: [[0,30],[128,128],[255,230]]
+};
+function curvePoints(g){ return g.curves[curveUI.channel]; }
+function curveChannelColor(ch){
+  return ch === "r" ? TOK.curveR : ch === "g" ? TOK.curveG :
+         ch === "b" ? TOK.curveB : TOK.curveLine;
+}
+/* Histogram foto sebelum kurva, per channel. Bila background sudah
+   dipotong, hanya piksel orangnya yang dihitung supaya background
+   pilihan tidak mendominasi grafik. Di-cache per sumber foto. */
+function curveHistogram(g){
+  var useCutout = !!(g.cutout && g.bg !== "asli");
+  var src = useCutout ? g.cutout : g.source;
+  if (g._histSrc === src && g._histCut === useCutout) return g._hist;
+  var bins = null;
+  try {
+    var sw = src.naturalWidth || src.width, sh = src.naturalHeight || src.height;
+    var scale = Math.min(1, 220 / Math.max(sw, sh));
+    var w = Math.max(1, Math.round(sw * scale)), h = Math.max(1, Math.round(sh * scale));
+    var c = document.createElement("canvas"); c.width = w; c.height = h;
+    var cx = c.getContext("2d", {willReadFrequently: true});
+    cx.drawImage(src, 0, 0, w, h);
+    var d = cx.getImageData(0, 0, w, h).data;
+    bins = {rgb: new Uint32Array(256), r: new Uint32Array(256),
+            g: new Uint32Array(256), b: new Uint32Array(256)};
+    for (var i = 0; i < d.length; i += 4){
+      if (d[i+3] < 200) continue;
+      bins.r[d[i]]++; bins.g[d[i+1]]++; bins.b[d[i+2]]++;
+      bins.rgb[Math.round(0.2126*d[i] + 0.7152*d[i+1] + 0.0722*d[i+2])]++;
+    }
+  } catch(e){ bins = null; }
+  g._histSrc = src; g._histCut = useCutout; g._hist = bins;
+  return bins;
+}
+function drawCurveGraph(){
+  var canvas = $("curveCanvas");
+  if (!canvas) return;
+  var ctx = canvas.getContext("2d");
+  var W = canvas.width, pad = 14, plot = W - 2*pad;
+  function vx(v){ return pad + v/255 * plot; }
+  function vy(v){ return W - pad - v/255 * plot; }
+  ctx.fillStyle = TOK.curveBg;
+  ctx.fillRect(0, 0, W, W);
+  var g = selected();
+  var hist = g ? curveHistogram(g) : null;
+  var bins = hist ? hist[curveUI.channel] : null;
+  if (bins){
+    var max = 1, i;
+    for (i = 0; i < 256; i++) if (bins[i] > max) max = bins[i];
+    ctx.save();
+    ctx.globalAlpha = curveUI.channel === "rgb" ? 1 : 0.38;
+    ctx.fillStyle = curveUI.channel === "rgb" ? TOK.curveHist : curveChannelColor(curveUI.channel);
+    for (i = 0; i < 256; i++){
+      if (!bins[i]) continue;
+      var bh = Math.sqrt(bins[i] / max) * plot;
+      ctx.fillRect(vx(i), W - pad - bh, plot/255 + 0.6, bh);
+    }
+    ctx.restore();
+  }
+  ctx.strokeStyle = TOK.curveGrid; ctx.lineWidth = 1;
+  ctx.beginPath();
+  [0, 64, 128, 192, 255].forEach(function(v){
+    ctx.moveTo(vx(v), pad); ctx.lineTo(vx(v), W - pad);
+    ctx.moveTo(pad, vy(v)); ctx.lineTo(W - pad, vy(v));
+  });
+  ctx.stroke();
+  ctx.save();
+  ctx.strokeStyle = TOK.curveGrid; ctx.setLineDash([5,5]);
+  ctx.beginPath(); ctx.moveTo(vx(0), vy(0)); ctx.lineTo(vx(255), vy(255)); ctx.stroke();
+  ctx.restore();
+  if (!g){
+    ctx.strokeStyle = TOK.curveLine; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(vx(0), vy(0)); ctx.lineTo(vx(255), vy(255)); ctx.stroke();
+    ctx.fillStyle = TOK.curveLine; ctx.globalAlpha = 0.65;
+    ctx.textAlign = "center"; ctx.font = "600 26px 'Geist',sans-serif";
+    ctx.fillText("Belum ada foto", W/2, W/2 - 18);
+    ctx.globalAlpha = 1;
+  } else {
+    if (!g.curves) g.curves = defaultCurves();
+    function strokeCurve(ch, width, alpha){
+      var lut = buildCurveLUT(g.curves[ch], g.curves.smooth);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = curveChannelColor(ch); ctx.lineWidth = width;
+      ctx.lineJoin = "round"; ctx.beginPath();
+      for (var x = 0; x < 256; x++){
+        if (x === 0) ctx.moveTo(vx(x), vy(lut[x]));
+        else ctx.lineTo(vx(x), vy(lut[x]));
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+    CURVE_CHANNELS.forEach(function(ch){
+      if (ch === curveUI.channel) return;
+      var identity = g.curves[ch].every(function(pt){ return pt[0] === pt[1]; });
+      if (!identity) strokeCurve(ch, 2, 0.45);
+    });
+    strokeCurve(curveUI.channel, 3, 1);
+    var pts = curvePoints(g), col = curveChannelColor(curveUI.channel);
+    pts.forEach(function(pt, idx){
+      var deleting = curveDrag && curveDrag.index === idx && curveDrag.outside;
+      var size = idx === curveUI.sel ? 16 : 13;
+      ctx.fillStyle = deleting ? TOK.curveR : (idx === curveUI.sel ? col : TOK.curveBg);
+      ctx.strokeStyle = col; ctx.lineWidth = 2.5;
+      ctx.fillRect(vx(pt[0]) - size/2, vy(pt[1]) - size/2, size, size);
+      ctx.strokeRect(vx(pt[0]) - size/2, vy(pt[1]) - size/2, size, size);
+    });
+  }
+  ctx.strokeStyle = TOK.accent; ctx.lineWidth = 2;
+  ctx.strokeRect(pad, pad, plot, plot);
+}
+/* Ringkasan keadaan kurva di Edit Image, di bawah tombol pembuka
+   popup Curves. */
+function updateCurveStatus(g){
+  var el = $("curveStatus");
+  if (!el) return;
+  if (!g){ el.textContent = "Belum ada foto."; return; }
+  if (!g.curves) g.curves = defaultCurves();
+  el.textContent = curvesAreIdentity(g.curves)
+    ? "Kurva normal — belum diubah."
+    : "Kurva diubah — buka Curves untuk mengatur lagi.";
+}
+function syncCurveUI(){
+  var g = selected();
+  $("curveChannel").value = curveUI.channel;
+  $("curvePreview").checked = curvePreviewOn;
+  updateCurveStatus(g);
+  if (!g){
+    $("curveInput").value = ""; $("curveOutput").value = "";
+    drawCurveGraph();
+    return;
+  }
+  if (!g.curves) g.curves = defaultCurves();
+  $("curveSmooth").checked = g.curves.smooth !== false;
+  var pts = curvePoints(g);
+  curveUI.sel = clamp(curveUI.sel, 0, pts.length - 1);
+  var pt = pts[curveUI.sel];
+  if (document.activeElement !== $("curveInput")) $("curveInput").value = pt[0];
+  if (document.activeElement !== $("curveOutput")) $("curveOutput").value = pt[1];
+  var endpoint = curveUI.sel === 0 || curveUI.sel === pts.length - 1;
+  $("curveInput").disabled = endpoint;
+  $("btnCurveDelete").disabled = endpoint;
+  drawCurveGraph();
+}
+function scheduleCurveCrop(){
+  if (curveCropQueued) return;
+  curveCropQueued = true;
+  requestAnimationFrame(function(){ curveCropQueued = false; renderCrop(); });
+}
+function scheduleCurveSheet(){
+  clearTimeout(curveSheetTimer);
+  curveSheetTimer = setTimeout(renderSheet, 350);
+}
+function curveMarkManual(){ $("curvePreset").value = ""; }
+function deleteCurvePoint(idx){
+  var g = selected(); if (!g) return false;
+  var pts = curvePoints(g);
+  if (idx <= 0 || idx >= pts.length - 1) return false;
+  pts.splice(idx, 1);
+  curveUI.sel = clamp(idx - 1, 0, pts.length - 1);
+  curveMarkManual(); syncCurveUI(); renderCrop(); renderSheet();
+  return true;
+}
+function bindCurves(){
+  var canvas = $("curveCanvas");
+  function eventPos(e){
+    var rect = canvas.getBoundingClientRect();
+    var padCss = 14/512 * rect.width, plotCss = rect.width - 2*padCss;
+    return {
+      rect: rect, padCss: padCss, plotCss: plotCss,
+      vx: (e.clientX - rect.left - padCss) / plotCss * 255,
+      vy: 255 - (e.clientY - rect.top - padCss) / plotCss * 255
+    };
+  }
+  function nearestPoint(e, pos){
+    var g = selected(); if (!g) return -1;
+    var pts = curvePoints(g), best = -1, bestDist = e.pointerType === "touch" ? 24 : 17;
+    pts.forEach(function(pt, idx){
+      var px = pos.rect.left + pos.padCss + pt[0]/255 * pos.plotCss;
+      var py = pos.rect.top + pos.rect.height - pos.padCss - pt[1]/255 * pos.plotCss;
+      var dist = Math.hypot(e.clientX - px, e.clientY - py);
+      if (dist < bestDist){ bestDist = dist; best = idx; }
+    });
+    return best;
+  }
+  canvas.addEventListener("pointerdown", function(e){
+    var g = selected(); if (!g) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    canvas.focus();
+    if (!g.curves) g.curves = defaultCurves();
+    var pos = eventPos(e), pts = curvePoints(g), near = nearestPoint(e, pos);
+    if ((e.ctrlKey || e.metaKey || e.altKey) && near > 0 && near < pts.length - 1){
+      deleteCurvePoint(near);
+      return;
+    }
+    if (near >= 0){
+      curveUI.sel = near;
+    } else {
+      if (pts.length >= CURVE_MAX_POINTS){
+        toast("Maksimal " + CURVE_MAX_POINTS + " titik per channel");
+        return;
+      }
+      var nx = clamp(Math.round(pos.vx), 1, 254);
+      var ny = clamp(Math.round(pos.vy), 0, 255);
+      var existing = -1, insertAt = pts.length - 1;
+      pts.forEach(function(pt, idx){
+        if (pt[0] === nx) existing = idx;
+        if (pt[0] < nx) insertAt = idx + 1;
+      });
+      if (existing >= 0){
+        curveUI.sel = existing;
+      } else {
+        pts.splice(insertAt, 0, [nx, ny]);
+        curveUI.sel = insertAt;
+        curveMarkManual();
+      }
+    }
+    curveDrag = {id: e.pointerId, index: curveUI.sel, outside: false};
+    try { canvas.setPointerCapture(e.pointerId); } catch(err){}
+    syncCurveUI(); scheduleCurveCrop(); scheduleCurveSheet();
+  });
+  canvas.addEventListener("pointermove", function(e){
+    if (!curveDrag || curveDrag.id !== e.pointerId) return;
+    var g = selected(); if (!g) return;
+    var pts = curvePoints(g), idx = curveDrag.index, pos = eventPos(e);
+    var dx = e.clientX < pos.rect.left ? pos.rect.left - e.clientX
+           : e.clientX > pos.rect.right ? e.clientX - pos.rect.right : 0;
+    var dy = e.clientY < pos.rect.top ? pos.rect.top - e.clientY
+           : e.clientY > pos.rect.bottom ? e.clientY - pos.rect.bottom : 0;
+    curveDrag.outside = Math.max(dx, dy) > 46 && idx > 0 && idx < pts.length - 1;
+    if (idx > 0 && idx < pts.length - 1){
+      pts[idx][0] = clamp(Math.round(pos.vx), pts[idx-1][0] + 1, pts[idx+1][0] - 1);
+    }
+    pts[idx][1] = clamp(Math.round(pos.vy), 0, 255);
+    curveUI.sel = idx;
+    curveMarkManual();
+    syncCurveUI(); scheduleCurveCrop(); scheduleCurveSheet();
+  });
+  function endDrag(e){
+    if (!curveDrag || curveDrag.id !== e.pointerId) return;
+    var idx = curveDrag.index, outside = curveDrag.outside && e.type === "pointerup";
+    curveDrag = null;
+    clearTimeout(curveSheetTimer);
+    if (outside) deleteCurvePoint(idx);
+    else { syncCurveUI(); renderCrop(); renderSheet(); }
+  }
+  canvas.addEventListener("pointerup", endDrag);
+  canvas.addEventListener("pointercancel", endDrag);
+  canvas.addEventListener("contextmenu", function(e){
+    e.preventDefault();
+    var g = selected(); if (!g) return;
+    var near = nearestPoint(e, eventPos(e));
+    if (near > 0) deleteCurvePoint(near);
+  });
+  canvas.addEventListener("keydown", function(e){
+    var g = selected(); if (!g) return;
+    var pts = curvePoints(g), idx = curveUI.sel, step = e.shiftKey ? 10 : 1;
+    if (e.key === "Delete" || e.key === "Backspace"){
+      e.preventDefault(); deleteCurvePoint(idx); return;
+    }
+    var dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+    var dy = e.key === "ArrowUp" ? step : e.key === "ArrowDown" ? -step : 0;
+    if (!dx && !dy) return;
+    e.preventDefault();
+    if (dx && idx > 0 && idx < pts.length - 1){
+      pts[idx][0] = clamp(pts[idx][0] + dx, pts[idx-1][0] + 1, pts[idx+1][0] - 1);
+    }
+    if (dy) pts[idx][1] = clamp(pts[idx][1] + dy, 0, 255);
+    curveMarkManual(); syncCurveUI(); scheduleCurveCrop(); scheduleCurveSheet();
+  });
+
+  $("curveChannel").addEventListener("change", function(e){
+    curveUI.channel = e.target.value;
+    var g = selected();
+    if (g){
+      if (!g.curves) g.curves = defaultCurves();
+      curveUI.sel = Math.floor((curvePoints(g).length - 1) / 2);
+    }
+    syncCurveUI();
+  });
+  $("curvePreset").addEventListener("change", function(e){
+    var g = selected(), preset = CURVE_PRESETS[e.target.value];
+    if (!g || !preset) return;
+    var smooth = g.curves ? g.curves.smooth : true;
+    g.curves = defaultCurves();
+    g.curves.smooth = smooth;
+    g.curves.rgb = preset.map(function(pt){ return [pt[0], pt[1]]; });
+    curveUI.channel = "rgb";
+    curveUI.sel = Math.floor((g.curves.rgb.length - 1) / 2);
+    syncCurveUI(); renderCrop(); renderSheet();
+  });
+  $("curveSmooth").addEventListener("change", function(e){
+    var g = selected(); if (!g) return;
+    if (!g.curves) g.curves = defaultCurves();
+    g.curves.smooth = e.target.checked;
+    syncCurveUI(); renderCrop(); renderSheet();
+  });
+  $("curvePreview").addEventListener("change", function(e){
+    curvePreviewOn = e.target.checked;
+    renderCrop(); renderSheet();
+  });
+  $("btnCurveReset").addEventListener("click", function(){
+    var g = selected(); if (!g) return;
+    g.curves = defaultCurves();
+    curveUI.sel = Math.floor((curvePoints(g).length - 1) / 2);
+    $("curvePreset").value = "normal";
+    syncCurveUI(); renderCrop(); renderSheet();
+  });
+  $("btnCurveDelete").addEventListener("click", function(){
+    deleteCurvePoint(curveUI.sel);
+  });
+  $("curveInput").addEventListener("change", function(e){
+    var g = selected(); if (!g) return;
+    var pts = curvePoints(g), idx = curveUI.sel;
+    if (idx > 0 && idx < pts.length - 1){
+      pts[idx][0] = clamp(Math.round(Number(e.target.value) || pts[idx][0]),
+                          pts[idx-1][0] + 1, pts[idx+1][0] - 1);
+      curveMarkManual(); syncCurveUI(); renderCrop(); renderSheet();
+    }
+  });
+  $("curveOutput").addEventListener("change", function(e){
+    var g = selected(); if (!g) return;
+    var pts = curvePoints(g), idx = curveUI.sel;
+    var v = Number(e.target.value);
+    pts[idx][1] = clamp(Math.round(isFinite(v) ? v : pts[idx][1]), 0, 255);
+    curveMarkManual(); syncCurveUI(); renderCrop(); renderSheet();
+  });
+  $("btnOpenCurves").addEventListener("click", openCurves);
+  $("btnCurveOk").addEventListener("click", function(){ closeCurves(true); });
+  $("btnCurveCancel").addEventListener("click", function(){ closeCurves(false); });
+  $("btnCurveClose").addEventListener("click", function(){ closeCurves(false); });
+  $("curveOverlay").addEventListener("click", function(e){
+    if (e.target === this) closeCurves(false);
+  });
+}
+
 /* ---------- Pengikatan kontrol ---------- */
 function bind(){
+  bindCurves();
   $("btnAddPhoto").addEventListener("click", function(){ $("fileAdd").click(); });
   $("btnReplacePhoto").addEventListener("click", function(){ $("fileReplace").click(); });
   $("btnReplacePhoto2").addEventListener("click", function(){ $("fileReplace").click(); });
@@ -3121,7 +3859,10 @@ function bind(){
   });
   document.addEventListener("keydown", function(e){
     if (e.key !== "Escape") return;
-    if ($("printOverlay").classList.contains("show")){
+    if ($("curveOverlay").classList.contains("show")){
+      /* Escape di popup Curves = Cancel, bukan menutup Edit Image. */
+      closeCurves(false);
+    } else if ($("printOverlay").classList.contains("show")){
       $("printOverlay").classList.remove("show");
     } else if ($("brushOverlay").classList.contains("show")){
       $("brushOverlay").classList.remove("show");
