@@ -308,6 +308,8 @@
     body.print-ready .edit-overlay,
     body.print-ready .brush-overlay,
     body.print-ready .print-overlay,
+    body.print-ready .sidebar,
+    body.print-ready .sidebar-backdrop,
     body.print-ready .toast{display:none !important}
     body.print-ready #printArea{display:block !important}
     .print-page{
@@ -558,13 +560,75 @@
     .zoom-bar button{min-height:34px;min-width:36px}
     .zoom-bar output{min-width:48px}
   }
+
+  /* ===== Sidebar alat Wikajaya =====
+     Logo header jadi pemicu: klik membuka panel dari kiri berisi
+     tautan ke Wikajaya Print dan Wikajaya Scanner. Gaya mengikuti
+     tema halaman: kertas, garis rambut, sudut siku, biru tinta. */
+  .brand-trigger{display:flex;align-items:center;gap:10px;background:none;border:0;
+    padding:4px;margin:-4px;cursor:pointer;text-align:left;font:inherit;color:inherit}
+  .brand-trigger .brand-mark{transition:background .18s ease}
+  .brand-trigger:hover .brand-mark{background:var(--color-accent)}
+  .brand-menu{flex:none;width:30px;height:36px;border:1px solid var(--color-rule-2);
+    display:flex;align-items:center;justify-content:center;color:var(--color-ink-2)}
+  .brand-trigger:hover .brand-menu{border-color:var(--color-ink);background:var(--color-paper-2);color:var(--color-ink)}
+  .brand-menu svg{width:15px;height:15px}
+  .sidebar-backdrop{position:fixed;inset:0;z-index:78;background:var(--overlay);
+    opacity:0;pointer-events:none;transition:opacity .22s ease}
+  body.sidebar-open{overflow:hidden}
+  body.sidebar-open .sidebar-backdrop{opacity:1;pointer-events:auto}
+  .sidebar{position:fixed;top:0;left:0;bottom:0;z-index:79;width:min(324px,87vw);
+    background:var(--color-paper);color:var(--color-ink);
+    border-right:1px solid var(--color-rule-2);border-top:3px double var(--color-rule-2);
+    display:flex;flex-direction:column;visibility:hidden;transform:translateX(-103%);
+    transition:transform .26s ease,visibility 0s linear .26s;
+    padding:20px 22px calc(20px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+  body.sidebar-open .sidebar{visibility:visible;transform:none;
+    transition:transform .26s ease,visibility 0s}
+  .sidebar-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+  .sidebar-brand{display:flex;align-items:center;gap:10px}
+  .sidebar .brand-mark{width:32px;height:32px;font-size:19px}
+  .sidebar .brand-name{font-size:20px}
+  .sidebar .brand-print{font-size:9px}
+  .sidebar-close{flex:none;width:36px;height:36px}
+  .sidebar-close svg{width:16px;height:16px}
+  .sidebar-title{font-family:var(--font-display);font-weight:400;font-size:27px;
+    letter-spacing:-0.02em;line-height:1.05;margin:28px 0 14px}
+  .tool-link{display:flex;align-items:center;gap:14px;padding:16px 10px;
+    border-top:1px solid var(--color-rule);color:var(--color-ink);text-decoration:none}
+  .tool-link:last-child{border-bottom:1px solid var(--color-rule)}
+  .tool-link:hover{background:var(--color-paper-2)}
+  .tool-link:focus-visible{outline-offset:-2px}
+  .tool-link.is-active{background:var(--color-paper-2);box-shadow:inset 2px 0 0 var(--color-accent)}
+  .tool-mark{flex:none;width:38px;height:38px;background:var(--color-ink);color:var(--color-paper);
+    display:flex;align-items:center;justify-content:center;
+    font-size:21px;font-weight:800;letter-spacing:-0.02em}
+  .tool-mark.is-outline{background:transparent;color:var(--color-ink);border:1px solid var(--color-ink)}
+  .tool-meta{flex:1;min-width:0}
+  .tool-meta b{display:block;font-size:15px;font-weight:600;letter-spacing:-0.01em}
+  .tool-meta span{display:block;font-size:12px;color:var(--color-muted);line-height:1.45;margin-top:2px}
+  .tool-badge{flex:none;font-family:var(--font-outlier);font-size:10px;letter-spacing:0.08em;
+    text-transform:uppercase;color:var(--color-accent);border:1px solid var(--color-accent);padding:3px 7px}
+  .tool-arrow{flex:none;width:16px;height:16px;color:var(--color-muted)}
+  .tool-link:hover .tool-arrow{color:var(--color-accent)}
+  .sidebar-note{margin:auto 0 0;padding-top:20px;font-size:12px;line-height:1.6;color:var(--color-muted)}
+  @media (max-width:760px){
+    .brand-trigger{gap:8px}
+    .brand-menu{width:27px;height:29px}
+    .brand-menu svg{width:13px;height:13px}
+    .sidebar{padding:16px 18px calc(16px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+    .sidebar-title{font-size:24px;margin-top:22px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    .sidebar,.sidebar-backdrop,body.sidebar-open .sidebar,.brand-trigger .brand-mark{transition:none}
+  }
 </style>
 </head>
 <body>
 <div class="app">
   <div class="intro">
     <div>
-      <h1 class="brand" aria-label="Wikajaya Print"><span class="brand-mark" aria-hidden="true">W</span><span class="brand-word" aria-hidden="true"><span class="brand-name">wikajaya<span class="brand-dot">.</span></span><span class="brand-print">PRINT</span></span></h1>
+      <h1 class="brand"><button class="brand-trigger" id="btnSidebar" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="toolSidebar" aria-label="Wikajaya Print — buka menu alat" title="Buka menu alat"><span class="brand-mark" aria-hidden="true">W</span><span class="brand-word" aria-hidden="true"><span class="brand-name">wikajaya<span class="brand-dot">.</span></span><span class="brand-print">PRINT</span></span><span class="brand-menu" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span></button></h1>
     </div>
     <div class="pills" aria-live="polite">
       <span class="pill"><b id="pillTotal">0</b> foto</span>
@@ -697,6 +761,32 @@
     </div>
   </div>
 </div>
+<div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
+<aside class="sidebar" id="toolSidebar" role="dialog" aria-modal="true" aria-labelledby="sidebarTitle" aria-hidden="true">
+  <div class="sidebar-head">
+    <div class="sidebar-brand" aria-hidden="true">
+      <span class="brand-mark">W</span>
+      <span class="brand-word"><span class="brand-name">wikajaya<span class="brand-dot">.</span></span><span class="brand-print">PRINT</span></span>
+    </div>
+    <button class="icon-btn sidebar-close" id="btnSidebarClose" type="button" aria-label="Tutup menu alat">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <p class="sidebar-title" id="sidebarTitle">Pilih alat</p>
+  <nav aria-label="Alat Wikajaya">
+    <a class="tool-link is-active" href="https://muse.ai/s/tools-otomatisasi-cetak-pas-foto-xvk6xa9rxjhsxbxf/hQ4Mo7xFlUnAhhJDzSFEvElVi_pBtd44I2F6oHdLKK8" target="_blank" rel="noopener" aria-current="page">
+      <span class="tool-mark" aria-hidden="true">W</span>
+      <span class="tool-meta"><b>Wikajaya Print</b><span>Cetak pas foto siap potong</span></span>
+      <span class="tool-badge">Aktif</span>
+    </a>
+    <a class="tool-link" href="https://muse.ai/s/scanneronline-ee6xaefg7gfu/nZt1Qv7S6jsIY75Cu6EqfcJhhXZEfGpXtH1atCcKNO0" target="_blank" rel="noopener">
+      <span class="tool-mark is-outline" aria-hidden="true">W</span>
+      <span class="tool-meta"><b>Wikajaya Scanner</b><span>Pindai dokumen jadi PDF</span></span>
+      <svg class="tool-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+    </a>
+  </nav>
+  <p class="sidebar-note">Tautan membuka tab baru, foto yang sedang disusun tetap di halaman ini.</p>
+</aside>
 <div id="printArea" aria-hidden="true"></div>
 <style id="printPageStyle"></style>
 <div class="edit-overlay" id="editOverlay" role="dialog" aria-modal="true" aria-labelledby="hEdit">
@@ -3076,6 +3166,57 @@ bind();
 syncPaperControls();
 syncEditor();
 renderAll();
+})();
+</script>
+<script>
+/* Sidebar alat: logo header membuka, klik di luar / tombol tutup /
+   Escape menutup. Fokus berpindah ke panel saat terbuka dan kembali
+   ke logo saat tertutup. */
+(function(){
+"use strict";
+var trigger = document.getElementById("btnSidebar");
+var sidebar = document.getElementById("toolSidebar");
+var backdrop = document.getElementById("sidebarBackdrop");
+var closeBtn = document.getElementById("btnSidebarClose");
+if (!trigger || !sidebar || !backdrop || !closeBtn) return;
+
+function isOpen(){ return document.body.classList.contains("sidebar-open"); }
+function openSidebar(){
+  document.body.classList.add("sidebar-open");
+  trigger.setAttribute("aria-expanded", "true");
+  sidebar.setAttribute("aria-hidden", "false");
+  closeBtn.focus();
+}
+function closeSidebar(refocus){
+  if (!isOpen()) return;
+  document.body.classList.remove("sidebar-open");
+  trigger.setAttribute("aria-expanded", "false");
+  sidebar.setAttribute("aria-hidden", "true");
+  if (refocus !== false) trigger.focus();
+}
+trigger.addEventListener("click", function(){
+  if (isOpen()) closeSidebar(); else openSidebar();
+});
+closeBtn.addEventListener("click", function(){ closeSidebar(); });
+backdrop.addEventListener("click", function(){ closeSidebar(); });
+document.addEventListener("keydown", function(e){
+  if (e.key === "Escape" && isOpen()) closeSidebar();
+});
+/* Tab tetap berputar di dalam panel selama sidebar terbuka. */
+sidebar.addEventListener("keydown", function(e){
+  if (e.key !== "Tab" || !isOpen()) return;
+  var items = sidebar.querySelectorAll("a[href], button:not([disabled])");
+  if (!items.length) return;
+  var first = items[0], last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
+});
+/* Tautan membuka tab baru; panel ditutup supaya halaman ini
+   kembali seperti semula saat pengguna balik ke tab ini. */
+var links = sidebar.querySelectorAll(".tool-link");
+for (var i = 0; i < links.length; i++){
+  links[i].addEventListener("click", function(){ closeSidebar(false); });
+}
 })();
 </script>
 </body>
