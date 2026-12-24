@@ -325,7 +325,7 @@ fieldset:disabled{opacity:.45}
         <button class="btn" id="aiCompareBtn" disabled>Tahan: sebelum AI</button>
         <button class="btn" id="aiRevertBtn" disabled>Kembali ke asli</button>
       </div>
-      <p class="note">Foto tidak diunggah; model Swin2SR berjalan di perangkat ini, setelah potong dan sebelum filter. Periksa teks kecil, angka, stempel, dan tanda tangan pada hasil sebelum dipakai.</p>
+      <p class="note">Foto tidak diunggah; model Swin2SR berjalan di perangkat ini di worker latar, setelah potong dan sebelum filter. Pindah tab tidak menghentikan proses, tetapi menutup browser atau mengunci layar lama bisa menjedanya. Periksa teks kecil, angka, stempel, dan tanda tangan pada hasil sebelum dipakai.</p>
     </section>
     <section>
       <h2>Kertas &amp; ekspor &middot; 300 DPI</h2>
@@ -400,6 +400,308 @@ fieldset:disabled{opacity:.45}
   </div>
 </div>
 <input type="file" id="fileInput" accept="image/*" multiple hidden>
+<!-- Worker latar Perjelas Teks AI: unduhan model, sesi ONNX, dan loop
+     tile berjalan di sini (Dedicated Web Worker dari blob, tetap satu
+     HTML statis) supaya progress tidak macet saat tab berada di latar.
+     Loop tile sengaja TIDAK memakai requestAnimationFrame/setTimeout:
+     rAF tidak pernah jalan di tab latar, timer di-throttle browser. -->
+<script type="text/js-worker" id="aiWorkerSrc">
+'use strict';
+var TILE=192,OVERLAP=32,SCALE=4,STORE_LONG=3508,STORE_PX=12500000;
+var ortReady=false,modelCache=null,sessionCache=null,currentJob=null;
+function clamp(v,a,b){return v<a?a:v>b?b:v}
+function cancelledError(){var e=new Error('Proses AI dibatalkan.');e.aiCancelled=true;return e}
+function post(m,transfer){self.postMessage(m,transfer||[])}
+function progress(job,kind,text,pct,extra){
+  var m={type:'progress',jobId:job.id,kind:kind,text:text||'',pct:pct};
+  if(extra)for(var k in extra)m[k]=extra[k];
+  post(m);
+}
+function tilePositions(len){
+  if(len<=TILE)return[0];
+  var stride=TILE-OVERLAP,ps=[],p;
+  for(p=0;p+TILE<len;p+=stride)ps.push(p);
+  if(ps[ps.length-1]!==len-TILE)ps.push(len-TILE);
+  return ps;
+}
+function feather(left,right){
+  var n=TILE*SCALE,w=new Float32Array(n),i,t;
+  for(i=0;i<n;i++){
+    var v=1;
+    if(left>0){t=clamp(i/left,0,1);v*=t*t*(3-2*t)}
+    if(right>0){t=clamp((n-1-i)/right,0,1);v*=t*t*(3-2*t)}
+    w[i]=v;
+  }
+  return w;
+}
+function loadOrt(job){
+  if(ortReady)return;
+  job.stage='runtime';
+  try{importScripts(job.ortDist+'ort.all.min.js')}
+  catch(e){throw new Error('Worker latar gagal mengunduh runtime AI (ONNX Runtime Web) dari CDN: '+(e.message||e)+'. Periksa koneksi internet.')}
+  if(!self.ort)throw new Error('Runtime AI termuat di worker latar tetapi tidak terinisialisasi.');
+  try{
+    self.ort.env.wasm.wasmPaths=job.ortDist;
+    self.ort.env.wasm.numThreads=self.crossOriginIsolated
+      ?Math.min(4,(self.navigator&&navigator.hardwareConcurrency)||2):1;
+  }catch(e){/* abaikan, pakai bawaan */}
+  ortReady=true;
+}
+async function detectWebGPU(){
+  try{
+    return !!(navigator.gpu&&navigator.gpu.requestAdapter
+      &&await navigator.gpu.requestAdapter({powerPreference:'high-performance'}));
+  }catch(e){return false}
+}
+async function fetchModel(job){
+  var model=job.model;
+  job.stage='download';
+  if(modelCache&&modelCache.variant===job.variant)return modelCache.buffer;
+  var cache=null;
+  try{if(self.caches)cache=await caches.open('wikajaya-swin2sr-v1')}catch(e){cache=null}
+  if(cache){
+    try{
+      var hit=await cache.match(model.url);
+      if(hit){
+        progress(job,'phase','Memuat model '+model.label+' dari cache browser…',100);
+        var cached=await hit.arrayBuffer();
+        modelCache={variant:job.variant,buffer:cached};
+        return cached;
+      }
+    }catch(e){/* cache rusak: unduh ulang */}
+  }
+  progress(job,'phase','Mengunduh model '+model.label+' ('+model.sizeText+') di worker latar…',0);
+  var resp;
+  try{resp=await fetch(model.url,{signal:job.abort.signal})}
+  catch(e){
+    if(job.cancelled)throw cancelledError();
+    throw new Error('Gagal mengunduh model '+model.label+' di worker latar: '+(e.message||e)+'. Periksa koneksi internet.');
+  }
+  if(!resp.ok)throw new Error('Gagal mengunduh model '+model.label+': server menjawab HTTP '+resp.status+'.');
+  var total=parseInt(resp.headers.get('content-length')||'0',10)||model.bytes;
+  var buffer;
+  if(resp.body&&resp.body.getReader){
+    var reader=resp.body.getReader(),chunks=[],loaded=0;
+    try{
+      for(;;){
+        var part=await reader.read();
+        if(part.done)break;
+        chunks.push(part.value);loaded+=part.value.length;
+        progress(job,'phase','Mengunduh model '+model.label+': '+(loaded/1048576).toFixed(1)
+          +' dari '+(total/1048576).toFixed(1)+' MB…',loaded/total*100);
+      }
+    }catch(e){
+      if(job.cancelled)throw cancelledError();
+      throw new Error('Unduhan model '+model.label+' terputus: '+(e.message||e));
+    }
+    var all=new Uint8Array(loaded),off=0;
+    chunks.forEach(function(c){all.set(c,off);off+=c.length});
+    buffer=all.buffer;
+  }else{
+    buffer=await resp.arrayBuffer();
+  }
+  if(cache){
+    try{await cache.put(model.url,new Response(buffer.slice(0),
+      {headers:{'Content-Type':'application/octet-stream'}}))}catch(e){/* kuota cache: abaikan */}
+  }
+  modelCache={variant:job.variant,buffer:buffer};
+  return buffer;
+}
+function releaseSession(){
+  if(sessionCache&&sessionCache.session&&sessionCache.session.release){
+    try{sessionCache.session.release()}catch(e){}
+  }
+  sessionCache=null;
+}
+async function getSession(job,ep){
+  if(sessionCache&&sessionCache.variant===job.variant&&sessionCache.ep===ep)
+    return sessionCache.session;
+  releaseSession();
+  loadOrt(job);
+  var buffer=await fetchModel(job);
+  if(job.cancelled)throw cancelledError();
+  job.stage='session';
+  progress(job,'phase','Menyiapkan model '+job.model.label+' di '
+    +(ep==='webgpu'?'WebGPU':'CPU (WASM)')+' (worker latar)…',100);
+  var session;
+  try{
+    session=await self.ort.InferenceSession.create(buffer.slice(0),{
+      executionProviders:ep==='webgpu'?['webgpu','wasm']:['wasm'],
+      graphOptimizationLevel:'all'});
+  }catch(e){
+    if(job.cancelled)throw cancelledError();
+    throw new Error('Gagal membuat sesi '+(ep==='webgpu'?'WebGPU':'WASM')
+      +' di worker latar untuk model '+job.model.label+': '+(e.message||e));
+  }
+  sessionCache={variant:job.variant,ep:ep,session:session};
+  return session;
+}
+/* satu halaman: tile Swin2SR x4 overlap + blending smoothstep, sama
+   seperti jalur halaman utama. Menunggu session.run saja yang memberi
+   giliran ke event loop worker (pesan batal tetap terbaca); tidak ada
+   rAF/timer, jadi tab latar tidak menghentikan loop ini. */
+async function processPage(job,page,session,ep,pageIndex){
+  job.stage='inference';
+  var iw=page.width,ih=page.height;
+  if(iw<16||ih<16){
+    var small=new Error('Potongan terlalu kecil untuk diproses AI ('+iw+'×'+ih+' px).');
+    small.aiFatal=true;throw small;
+  }
+  var src=new Uint8ClampedArray(page.buffer);
+  var xs=tilePositions(iw),ys=tilePositions(ih);
+  var total=xs.length*ys.length,done=0;
+  var outW=iw*SCALE,outH=ih*SCALE,TO=TILE*SCALE;
+  var outData=new Uint8ClampedArray(outW*outH*4);
+  var acc=new Float32Array(outW*TO*3),wacc=new Float32Array(outW*TO);
+  var bandTop=0;
+  function finalizeRows(count){
+    if(count<=0)return;
+    var base=bandTop*outW*4;
+    for(var i=0,n=outW*count;i<n;i++){
+      var w=wacc[i]>0.000001?wacc[i]:1,o=base+i*4,a=i*3;
+      outData[o]=clamp(acc[a]/w,0,1)*255;
+      outData[o+1]=clamp(acc[a+1]/w,0,1)*255;
+      outData[o+2]=clamp(acc[a+2]/w,0,1)*255;
+      outData[o+3]=255;
+    }
+    acc.copyWithin(0,count*outW*3);acc.fill(0,(TO-count)*outW*3);
+    wacc.copyWithin(0,count*outW);wacc.fill(0,(TO-count)*outW);
+    bandTop+=count;
+  }
+  var tensor=new Float32Array(3*TILE*TILE);
+  var inName=session.inputNames[0],outName=session.outputNames[0];
+  for(var yi=0;yi<ys.length;yi++){
+    for(var xi=0;xi<xs.length;xi++){
+      if(job.cancelled)throw cancelledError();
+      var tx=xs[xi],ty=ys[yi],x,y;
+      for(y=0;y<TILE;y++){
+        var sy=clamp(ty+y,0,ih-1);
+        for(x=0;x<TILE;x++){
+          var sx=clamp(tx+x,0,iw-1),si=(sy*iw+sx)*4,ti=y*TILE+x;
+          tensor[ti]=src[si]/255;
+          tensor[TILE*TILE+ti]=src[si+1]/255;
+          tensor[2*TILE*TILE+ti]=src[si+2]/255;
+        }
+      }
+      var feeds={};
+      feeds[inName]=new self.ort.Tensor('float32',tensor,[1,3,TILE,TILE]);
+      var results;
+      try{results=await session.run(feeds)}
+      catch(e){
+        if(job.cancelled)throw cancelledError();
+        throw new Error('Inferensi Swin2SR gagal di tile '+(done+1)+' dari '+total
+          +' ('+(ep==='webgpu'?'WebGPU':'WASM')+', worker latar): '+(e.message||e));
+      }
+      var out=results[outName];
+      if(!out||!out.dims||out.dims[2]!==TO||out.dims[3]!==TO){
+        var bad=new Error('Output model tidak sesuai (diharapkan tile '+TO+'×'+TO+' px).');
+        bad.aiFatal=true;throw bad;
+      }
+      var od2=out.data,plane=TO*TO;
+      var wx=feather(xi>0?(xs[xi-1]+TILE-tx)*SCALE:0,
+                     xi<xs.length-1?(tx+TILE-xs[xi+1])*SCALE:0);
+      var wy=feather(yi>0?(ys[yi-1]+TILE-ty)*SCALE:0,
+                     yi<ys.length-1?(ty+TILE-ys[yi+1])*SCALE:0);
+      var gx0=tx*SCALE,gy0=ty*SCALE-bandTop;
+      var ww=Math.min(TO,outW-gx0),hh=Math.min(TO,outH-ty*SCALE);
+      for(y=0;y<hh;y++){
+        var rowW=wy[y],accRow=(gy0+y)*outW,srcRow=y*TO;
+        for(x=0;x<ww;x++){
+          var wgt=rowW*wx[x];
+          if(wgt<=0)continue;
+          var ai3=(accRow+gx0+x)*3,oi=srcRow+x;
+          acc[ai3]+=od2[oi]*wgt;
+          acc[ai3+1]+=od2[plane+oi]*wgt;
+          acc[ai3+2]+=od2[2*plane+oi]*wgt;
+          wacc[accRow+gx0+x]+=wgt;
+        }
+      }
+      done++;
+      progress(job,'tile','',null,{pageIndex:pageIndex,done:done,total:total,ep:ep});
+    }
+    finalizeRows((yi+1<ys.length?ys[yi+1]*SCALE:outH)-bandTop);
+  }
+  /* sesuaikan ke target simpan (sekitar 300 DPI kertas), bukan x4 mentah */
+  var s=Math.min(1,STORE_LONG/Math.max(outW,outH),Math.sqrt(STORE_PX/(outW*outH)));
+  if(typeof OffscreenCanvas!=='undefined'&&typeof ImageData!=='undefined'){
+    try{
+      var full=new OffscreenCanvas(outW,outH);
+      full.getContext('2d').putImageData(new ImageData(outData,outW,outH),0,0);
+      var tw=Math.max(1,Math.round(outW*s)),th=Math.max(1,Math.round(outH*s));
+      var stored=new OffscreenCanvas(tw,th),sctx=stored.getContext('2d');
+      sctx.imageSmoothingEnabled=true;sctx.imageSmoothingQuality='high';
+      sctx.drawImage(full,0,0,tw,th);
+      return{bitmap:stored.transferToImageBitmap(),inW:iw,inH:ih};
+    }catch(e){/* OffscreenCanvas gagal: kirim buffer RGBA mentah */}
+  }
+  return{buffer:outData.buffer,outW:outW,outH:outH,inW:iw,inH:ih};
+}
+async function runJob(msg){
+  var job={id:msg.jobId,variant:msg.variant,model:msg.model,ortDist:msg.ortDist,
+    cancelled:false,stage:'runtime',
+    abort:(typeof AbortController!=='undefined'?new AbortController()
+      :{signal:undefined,abort:function(){}})};
+  currentJob=job;
+  try{
+    progress(job,'phase','Menyiapkan worker latar Perjelas Teks AI ('+job.model.label+')…',0);
+    loadOrt(job);
+    if(job.cancelled)throw cancelledError();
+    var ep=(await detectWebGPU())?'webgpu':'wasm';
+    if(ep==='wasm')
+      progress(job,'phase','WebGPU tidak tersedia di worker latar, memakai CPU (WASM). Proses bisa sangat lambat; tombol Batal tetap bisa dipakai.',0);
+    for(var i=0;i<msg.pages.length;i++){
+      var epTry=ep,retried=false,result=null;
+      for(;;){
+        try{
+          var session=await getSession(job,epTry);
+          result=await processPage(job,msg.pages[i],session,epTry,i);
+          break;
+        }catch(e){
+          if(e.aiCancelled||job.cancelled)throw cancelledError();
+          if(epTry==='webgpu'&&!retried&&!e.aiFatal){
+            retried=true;epTry='wasm';ep='wasm';
+            releaseSession();
+            progress(job,'phase','WebGPU di worker latar gagal ('+(e.message||e)
+              +'). Mencoba CPU (WASM) di worker latar, proses bisa sangat lambat…',0);
+            continue;
+          }
+          throw e;
+        }
+      }
+      var doneMsg={type:'page-done',jobId:job.id,pageIndex:i,ep:epTry,
+        inW:result.inW,inH:result.inH};
+      if(result.bitmap){doneMsg.bitmap=result.bitmap;post(doneMsg,[result.bitmap])}
+      else{doneMsg.buffer=result.buffer;doneMsg.outW=result.outW;doneMsg.outH=result.outH;
+        post(doneMsg,[result.buffer])}
+    }
+    post({type:'done',jobId:job.id,ep:ep});
+  }catch(e){
+    post({type:'error',jobId:job.id,message:e.message||String(e),
+      cancelled:!!(e.aiCancelled||job.cancelled),stage:job.stage,fatal:!!e.aiFatal});
+  }finally{
+    if(currentJob===job)currentJob=null;
+  }
+}
+self.onmessage=function(ev){
+  var m=ev.data||{};
+  if(m.type==='ping'){post({type:'pong'});return}
+  if(m.type==='cancel'){
+    if(currentJob&&currentJob.id===m.jobId){
+      currentJob.cancelled=true;
+      try{currentJob.abort.abort()}catch(e){}
+    }
+    return;
+  }
+  if(m.type==='run'){
+    if(currentJob){
+      post({type:'error',jobId:m.jobId,cancelled:false,stage:'worker',fatal:false,
+        message:'Worker latar masih memproses pekerjaan lain.'});
+      return;
+    }
+    runJob(m);
+  }
+};
+</script>
 <script>
 'use strict';
 /* ================= util ================= */
@@ -1516,7 +1818,13 @@ function printSheet(){
    Model penuh (bukan lightweight, bukan GAN) agar huruf tidak berubah
    bentuk: RealWorld x4 untuk foto HP, Classical x4 untuk sumber bersih.
    Inferensi 100% di browser via ONNX Runtime Web (WebGPU, fallback
-   WASM); dokumen tidak diunggah. Model diunduh malas saat varian
+   WASM); dokumen tidak diunggah. Unduhan model, sesi ONNX, dan loop
+   tile berjalan di Dedicated Web Worker (blob #aiWorkerSrc) supaya
+   progress tidak macet saat tab di latar: dulu loop tile di halaman
+   utama menunggu requestAnimationFrame tiap tile, dan rAF tidak
+   pernah jalan di tab latar. Bila worker tidak bisa dibuat (mis.
+   diblokir iframe), fallback berurutan ke halaman utama dengan pesan
+   status spesifik. Model diunduh malas saat varian
    dipilih lalu disimpan di Cache API. Urutan proses: hasil crop yang
    sudah diluruskan -> AI -> filter, jadi canvas AI belum difilter dan
    menjadi sumber preview/ekspor/PDF/cetak lewat renderScan. Gambar
@@ -1536,6 +1844,8 @@ var AI_INPUT_LONG=1152,AI_INPUT_PX=900000; /* batas input model */
 var AI_STORE_LONG=3508,AI_STORE_PX=12500000; /* batas canvas hasil */
 var aiStore={},aiSeq=0,aiVariant='realworld',aiRunning=false,aiCtl=null;
 var aiForceKey=null,aiModelCache=null,aiSessionCache=null,ortPromise=null,webgpuPromise=null;
+var aiWorker=null,aiWorkerUrl=null,aiWorkerBroken=null,aiJobSeq=0;
+var aiWakeLock=null,aiLastProg=null,aiWasHidden=false;
 
 function cropDims(page){
   var rot=page.rotation%180!==0;
@@ -1604,14 +1914,15 @@ function detectWebGPU(){
     }catch(e){ok=false}
     var el=$('#aiEpNote');
     if(el)el.textContent=ok
-      ?'WebGPU tersedia — proses memakai GPU perangkat ini.'
-      :'WebGPU tidak tersedia — proses memakai CPU (WASM) dan bisa sangat lambat, terutama halaman penuh.';
+      ?'WebGPU tersedia — worker latar memakai GPU perangkat ini bila tersedia di worker, jika tidak memakai CPU (WASM).'
+      :'WebGPU tidak tersedia di halaman ini — proses memakai CPU (WASM) di worker latar dan bisa sangat lambat, terutama halaman penuh.';
     return ok;
   })();
   return webgpuPromise;
 }
 function aiCancelledError(){var e=new Error('Proses AI dibatalkan.');e.aiCancelled=true;return e}
 function showAiProg(text,pct,running){
+  aiLastProg={text:text,pct:pct,running:running};
   var wrap=$('#aiProg');
   wrap.hidden=false;
   $('#aiProgText').textContent=text;
@@ -1619,6 +1930,59 @@ function showAiProg(text,pct,running){
   var btn=$('#aiCancelBtn');
   btn.textContent=running?'Batal':'Tutup';
   btn.disabled=false;
+}
+/* Wake Lock selama proses supaya layar HP tidak mati di tengah jalan.
+   Tidak didukung/ditolak browser: abaikan tanpa error. Browser melepas
+   lock saat tab disembunyikan, jadi diambil lagi saat tab kembali. */
+var aiWakePending=false;
+async function acquireAiWakeLock(){
+  if(aiWakeLock||aiWakePending||!navigator.wakeLock||!navigator.wakeLock.request)return;
+  aiWakePending=true;
+  try{
+    var lock=await navigator.wakeLock.request('screen');
+    if(!aiRunning){try{lock.release()}catch(e){}return}
+    aiWakeLock=lock;
+    lock.addEventListener('release',function(){if(aiWakeLock===lock)aiWakeLock=null});
+  }catch(e){aiWakeLock=null}
+  finally{aiWakePending=false}
+}
+function releaseAiWakeLock(){
+  if(!aiWakeLock)return;
+  var lock=aiWakeLock;aiWakeLock=null;
+  try{lock.release()}catch(e){}
+}
+document.addEventListener('visibilitychange',function(){
+  if(document.hidden){
+    if(aiRunning){
+      aiWasHidden=true;
+      setStatus('Tab berada di latar: proses AI lanjut di worker latar. '
+        +'Bila browser ditutup atau layar dikunci lama, browser bisa menjeda proses.');
+    }
+    return;
+  }
+  /* kembali terlihat: tampilkan progress terbaru dari worker saat itu juga */
+  if(aiLastProg&&!$('#aiProg').hidden)
+    showAiProg(aiLastProg.text,aiLastProg.pct,aiLastProg.running);
+  if(aiRunning){
+    acquireAiWakeLock();
+    setStatus('Kembali ke tab ini. Proses AI lanjut di latar selama tab disembunyikan'
+      +(aiLastProg?'; status terbaru: '+aiLastProg.text:'')+'.');
+  }else if(aiWasHidden&&aiLastProg){
+    setStatus(aiLastProg.text);
+  }
+  aiWasHidden=false;
+});
+/* beri giliran ke event loop tanpa requestAnimationFrame/setTimeout:
+   keduanya berhenti/di-throttle di tab latar (akar macetnya progress
+   lama). MessageChannel tidak di-throttle seperti timer. */
+var yieldChannel=(typeof MessageChannel!=='undefined')?new MessageChannel():null;
+var yieldQueue=[];
+if(yieldChannel)yieldChannel.port1.onmessage=function(){
+  var q=yieldQueue;yieldQueue=[];q.forEach(function(r){r()});
+};
+function yieldTask(){
+  if(!yieldChannel)return new Promise(function(r){setTimeout(r,0)});
+  return new Promise(function(r){yieldQueue.push(r);yieldChannel.port2.postMessage(0)});
 }
 function loadOrt(){
   if(window.ort)return Promise.resolve(window.ort);
@@ -1828,7 +2192,7 @@ async function processPageAI(page,variant,session,ep,ctl,onTile){
         }
       }
       done++;onTile(done,total);
-      await nextFrame();
+      await yieldTask(); /* bukan nextFrame(): rAF macet di tab latar */
     }
     finalizeRows((yi+1<ys.length?ys[yi+1]*AI_SCALE:outH)-bandTop);
   }
@@ -1843,6 +2207,210 @@ async function processPageAI(page,variant,session,ep,ctl,onTile){
     scx.drawImage(outCanvas,0,0,stored.width,stored.height);
   }
   return{canvas:stored,inW:iw,inH:ih};
+}
+/* ---- klien worker latar ----
+   Urutan jalur: worker latar (WebGPU di worker, fallback WASM di
+   worker) -> halaman utama (WebGPU, fallback WASM). Setiap penurunan
+   jalur diumumkan dengan alasan spesifik di progress/status, tidak
+   pernah gagal diam-diam, dan tidak pernah fallback ke model GAN. */
+function ensureAiWorker(){
+  if(aiWorker)return Promise.resolve(aiWorker);
+  if(aiWorkerBroken)return Promise.reject(new Error(aiWorkerBroken));
+  return new Promise(function(resolve,reject){
+    var worker;
+    try{
+      var src=document.getElementById('aiWorkerSrc').textContent;
+      aiWorkerUrl=URL.createObjectURL(new Blob([src],{type:'text/javascript'}));
+      worker=new Worker(aiWorkerUrl);
+    }catch(e){
+      aiWorkerBroken='Worker latar tidak bisa dibuat ('+(e.message||e)
+        +'), kemungkinan diblokir iframe atau browser.';
+      reject(new Error(aiWorkerBroken));return;
+    }
+    var settled=false;
+    var timer=setTimeout(function(){fail('tidak merespons dalam 4 detik')},4000);
+    function cleanup(){
+      clearTimeout(timer);
+      worker.removeEventListener('message',onMsg);
+      worker.removeEventListener('error',onErr);
+    }
+    function fail(reason){
+      if(settled)return;settled=true;cleanup();
+      try{worker.terminate()}catch(e){}
+      aiWorkerBroken='Worker latar tidak bisa dimulai ('+reason
+        +'), kemungkinan diblokir iframe atau browser.';
+      reject(new Error(aiWorkerBroken));
+    }
+    function onMsg(ev){
+      if(!ev.data||ev.data.type!=='pong'||settled)return;
+      settled=true;cleanup();aiWorker=worker;
+      worker.addEventListener('error',function(ev2){
+        /* crash di luar pekerjaan aktif; saat pekerjaan aktif handler
+           pekerjaan yang menangani dan menandai worker rusak */
+        if(!aiRunning){
+          aiWorker=null;
+          aiWorkerBroken='Worker latar berhenti ('+(ev2.message||'error tidak dikenal')+').';
+        }
+      });
+      resolve(worker);
+    }
+    function onErr(ev){fail(ev.message||'error saat memuat worker')}
+    worker.addEventListener('message',onMsg);
+    worker.addEventListener('error',onErr);
+    try{worker.postMessage({type:'ping'})}
+    catch(e){fail(e.message||String(e))}
+  });
+}
+function canvasFromWorkerResult(res){
+  if(res.bitmap){
+    var c=mkCanvas(res.bitmap.width,res.bitmap.height);
+    ctx2d(c).drawImage(res.bitmap,0,0);
+    if(res.bitmap.close)try{res.bitmap.close()}catch(e){}
+    return c;
+  }
+  var full=mkCanvas(res.outW,res.outH);
+  ctx2d(full).putImageData(
+    new ImageData(new Uint8ClampedArray(res.buffer),res.outW,res.outH),0,0);
+  var s=Math.min(1,AI_STORE_LONG/Math.max(res.outW,res.outH),
+    Math.sqrt(AI_STORE_PX/(res.outW*res.outH)));
+  if(s>=0.999)return full;
+  var stored=mkCanvas(res.outW*s,res.outH*s),scx=ctx2d(stored);
+  scx.imageSmoothingEnabled=true;scx.imageSmoothingQuality='high';
+  scx.drawImage(full,0,0,stored.width,stored.height);
+  return stored;
+}
+function applyAiResult(page,variant,canvas,inW,inH,ctx){
+  pushHistory(page);
+  var aiObj={id:++aiSeq,variant:variant,key:aiKeyOf(page),
+    canvas:canvas,inW:inW,inH:inH};
+  aiStore[aiObj.id]=aiObj;
+  page.ai=aiObj;
+  ctx.applied[page.id]=true;
+  ctx.donePages++;
+  ctx.completedTiles+=aiTileCount(page);
+  if(ctx.donePages===1)view='result';
+  refreshAll();
+}
+async function runAiInWorker(todo,variant,ctl,ctx){
+  var model=AI_MODELS[variant];
+  var worker=await ensureAiWorker();
+  if(ctl.cancelled)throw aiCancelledError();
+  /* input semua halaman disiapkan di muka dan dikirim sekali, supaya
+     halaman utama tidak berada di jalur kritis antarhalaman saat tab
+     berada di latar; worker memproses semuanya dan mengirim progress
+     serta hasil tiap halaman lewat postMessage */
+  var inputs=[],transfers=[],tilesBefore=[],acc=0,i,page,input,data;
+  for(i=0;i<todo.length;i++){
+    page=todo[i];
+    input=renderScan(page,aiInputLong(page),true,{noAI:true});
+    if(input.width<16||input.height<16){
+      var small=new Error('Potongan terlalu kecil untuk diproses AI ('
+        +input.width+'×'+input.height+' px).');
+      small.aiFatal=true;throw small;
+    }
+    data=ctx2d(input).getImageData(0,0,input.width,input.height);
+    inputs.push({width:input.width,height:input.height,buffer:data.data.buffer});
+    transfers.push(data.data.buffer);
+    tilesBefore.push(acc);acc+=aiTileCount(page);
+  }
+  var jobId=++aiJobSeq;
+  ctl.cancelWorker=function(){
+    try{worker.postMessage({type:'cancel',jobId:jobId})}catch(e){}
+  };
+  if(ctl.cancelled)throw aiCancelledError();
+  ctx.phase('Menyiapkan worker latar Perjelas Teks AI ('+model.label+')…',0);
+  return new Promise(function(resolve,reject){
+    function cleanup(){
+      worker.removeEventListener('message',onMsg);
+      worker.removeEventListener('error',onErr);
+      ctl.cancelWorker=null;
+    }
+    function onErr(ev){
+      cleanup();aiWorker=null;
+      aiWorkerBroken='Worker latar berhenti di tengah proses ('
+        +(ev.message||'error tidak dikenal')+').';
+      var e=new Error(aiWorkerBroken);e.aiStage='worker-crash';reject(e);
+    }
+    function onMsg(ev){
+      var m=ev.data||{};if(m.jobId!==jobId)return;
+      if(m.type==='progress'){
+        if(m.kind==='tile'){
+          ctx.phase('Halaman '+(m.pageIndex+1)+' dari '+todo.length
+            +' · tile '+m.done+' dari '+m.total
+            +' · '+(m.ep==='webgpu'?'WebGPU':'CPU (WASM)')+' · worker latar',
+            (tilesBefore[m.pageIndex]+m.done)/Math.max(1,ctx.totalTiles)*100);
+        }else ctx.phase(m.text,m.pct);
+      }else if(m.type==='page-done'){
+        try{
+          applyAiResult(todo[m.pageIndex],variant,
+            canvasFromWorkerResult(m),m.inW,m.inH,ctx);
+        }catch(e){cleanup();e.aiStage='apply';reject(e)}
+      }else if(m.type==='done'){
+        cleanup();
+        ctx.pathNote='worker latar ('+(m.ep==='webgpu'?'WebGPU':'CPU/WASM')+')';
+        resolve();
+      }else if(m.type==='error'){
+        cleanup();
+        var e2=new Error(m.message||'Worker latar gagal.');
+        e2.aiCancelled=!!m.cancelled;e2.aiStage=m.stage;e2.aiFatal=!!m.fatal;
+        reject(e2);
+      }
+    }
+    worker.addEventListener('message',onMsg);
+    worker.addEventListener('error',onErr);
+    try{
+      worker.postMessage({type:'run',jobId:jobId,variant:variant,
+        model:{label:model.label,sizeText:model.sizeText,
+               bytes:model.bytes,url:model.url},
+        ortDist:ORT_DIST,pages:inputs},transfers);
+    }catch(e){
+      cleanup();aiWorker=null;
+      aiWorkerBroken='Gagal mengirim pekerjaan ke worker latar ('+(e.message||e)+').';
+      var e3=new Error(aiWorkerBroken);e3.aiStage='worker';reject(e3);
+    }
+  });
+}
+/* jalur cadangan terakhir: proses di halaman utama seperti dulu, tapi
+   loop tile tidak lagi menunggu requestAnimationFrame */
+async function runAiOnMain(todo,variant,ctl,ctx,reason){
+  var note=reason+' Beralih ke proses di halaman utama (tanpa worker latar): '
+    +'jangan tutup tab ini, dan browser bisa menjeda proses bila tab lama berada di latar.';
+  ctx.phase(note,0);
+  setStatus(note);
+  await loadOrt();
+  if(ctl.cancelled)throw aiCancelledError();
+  var ep=(await detectWebGPU())?'webgpu':'wasm';
+  if(ep==='wasm')
+    ctx.phase('WebGPU tidak tersedia, memakai CPU (WASM) di halaman utama. '
+      +'Proses bisa sangat lambat; tombol Batal tetap bisa dipakai.',0);
+  for(var i=0;i<todo.length;i++){
+    var page=todo[i];
+    var epTry=ep,retried=false,result=null;
+    for(;;){
+      try{
+        var session=await getAiSession(variant,epTry,ctl,ctx.phase);
+        result=await processPageAI(page,variant,session,epTry,ctl,function(d,t){
+          ctx.phase('Halaman '+(ctx.donePages+1)+' dari '+ctx.todoCount
+            +' · tile '+d+' dari '+t
+            +' · '+(epTry==='webgpu'?'WebGPU':'CPU (WASM)')+' · halaman utama',
+            (ctx.completedTiles+d)/Math.max(1,ctx.totalTiles)*100);
+        });
+        break;
+      }catch(e){
+        if(e.aiCancelled||ctl.cancelled)throw aiCancelledError();
+        if(epTry==='webgpu'&&!retried){
+          retried=true;epTry='wasm';ep='wasm';
+          releaseAiSession();
+          ctx.phase('WebGPU di halaman utama gagal ('+(e.message||e)
+            +'). Mencoba CPU (WASM), proses bisa sangat lambat…',0);
+          continue;
+        }
+        throw e;
+      }
+    }
+    ctx.pathNote='halaman utama ('+(epTry==='webgpu'?'WebGPU':'CPU/WASM')+')';
+    applyAiResult(page,variant,result.canvas,result.inW,result.inH,ctx);
+  }
 }
 async function runAI(list,single){
   if(aiRunning||!list.length)return;
@@ -1869,55 +2437,32 @@ async function runAI(list,single){
     return;
   }
   aiRunning=true;
-  var ctl={cancelled:false,abort:(window.AbortController?new AbortController():{signal:undefined,abort:function(){}})};
+  var ctl={cancelled:false,cancelWorker:null,
+    abort:(window.AbortController?new AbortController():{signal:undefined,abort:function(){}})};
   aiCtl=ctl;
   showAiProg('Menyiapkan Perjelas Teks AI ('+model.label+')…',0,true);
   syncControls();
   $('#aiProg').scrollIntoView({block:'nearest'});
-  var totalTiles=todo.reduce(function(n,p){return n+aiTileCount(p)},0);
-  var tilesBase=0,donePages=0,ep='wasm';
-  function phase(text,pct){showAiProg(text,pct,true)}
+  acquireAiWakeLock();
+  var ctx={
+    todoCount:todo.length,
+    totalTiles:todo.reduce(function(n,p){return n+aiTileCount(p)},0),
+    completedTiles:0,donePages:0,applied:{},pathNote:'',
+    phase:function(text,pct){showAiProg(text,pct,true)}
+  };
   try{
-    phase('Mengunduh runtime AI (ONNX Runtime Web)…',0);
-    await loadOrt();
-    if(ctl.cancelled)throw aiCancelledError();
-    ep=(await detectWebGPU())?'webgpu':'wasm';
-    if(ep==='wasm')
-      phase('WebGPU tidak tersedia, memakai CPU (WASM). Proses bisa sangat lambat; tombol Batal tetap bisa dipakai.',0);
-    for(var i=0;i<todo.length;i++){
-      var page=todo[i],pageTiles=aiTileCount(page);
-      var epTry=ep,retried=false,result=null;
-      for(;;){
-        try{
-          var session=await getAiSession(variant,epTry,ctl,phase);
-          result=await processPageAI(page,variant,session,epTry,ctl,function(d,t){
-            phase('Halaman '+(i+1)+' dari '+todo.length+' · tile '+d+' dari '+t
-              +' · '+(epTry==='webgpu'?'WebGPU':'CPU (WASM)'),
-              (tilesBase+d)/Math.max(1,totalTiles)*100);
-          });
-          break;
-        }catch(e){
-          if(e.aiCancelled||ctl.cancelled)throw aiCancelledError();
-          if(epTry==='webgpu'&&!retried){
-            retried=true;epTry='wasm';ep='wasm';
-            releaseAiSession();
-            phase('WebGPU gagal ('+(e.message||e)+'). Mencoba CPU (WASM), proses bisa sangat lambat…',0);
-            continue;
-          }
-          throw e;
-        }
-      }
-      tilesBase+=pageTiles;
-      pushHistory(page);
-      var aiObj={id:++aiSeq,variant:variant,key:aiKeyOf(page),
-        canvas:result.canvas,inW:result.inW,inH:result.inH};
-      aiStore[aiObj.id]=aiObj;
-      page.ai=aiObj;
-      donePages++;
-      if(donePages===1)view='result';
-      refreshAll();
+    try{
+      await runAiInWorker(todo,variant,ctl,ctx);
+    }catch(e){
+      if(e.aiCancelled||ctl.cancelled)throw aiCancelledError();
+      var remaining=todo.filter(function(p){return !ctx.applied[p.id]});
+      if(e.aiFatal||!remaining.length)throw e;
+      /* worker/WebGPU worker tidak bisa jalan: lanjutkan halaman yang
+         belum selesai di halaman utama, dengan alasan yang spesifik */
+      await runAiOnMain(remaining,variant,ctl,ctx,e.message||String(e));
     }
-    var summary='Perjelas Teks AI '+model.label+' selesai: '+donePages+' halaman diproses'
+    var summary='Perjelas Teks AI '+model.label+' selesai via '+ctx.pathNote
+      +': '+ctx.donePages+' halaman diproses'
       +(skippedDone?', '+skippedDone+' dilewati (sudah AI)':'')
       +(skippedSufficient?', '+skippedSufficient+' dilewati (resolusi sudah cukup)':'')
       +'. Periksa teks kecil sebelum ekspor.';
@@ -1926,17 +2471,19 @@ async function runAI(list,single){
   }catch(e){
     var msg;
     if(e.aiCancelled||ctl.cancelled){
-      msg='Proses AI dibatalkan. '+donePages+' halaman selesai; halaman yang sedang diproses tidak diubah.';
+      msg='Proses AI dibatalkan. '+ctx.donePages
+        +' halaman selesai; halaman yang sedang diproses tidak diubah.';
       showAiProg(msg,null,false);
       setStatus(msg);
     }else{
       msg=(e.message||String(e))+' '
-        +(donePages?donePages+' halaman sebelumnya sudah selesai; halaman yang gagal tidak diubah.'
-                   :'Halaman tidak diubah.');
+        +(ctx.donePages?ctx.donePages+' halaman sebelumnya sudah selesai; halaman yang gagal tidak diubah.'
+                       :'Halaman tidak diubah.');
       showAiProg(msg,null,false);
       setStatus(msg,true);
     }
   }finally{
+    releaseAiWakeLock();
     aiRunning=false;aiCtl=null;
     refreshAll();
   }
@@ -1969,6 +2516,7 @@ $('#aiCancelBtn').addEventListener('click',function(){
   if(aiRunning&&aiCtl){
     aiCtl.cancelled=true;
     try{aiCtl.abort.abort()}catch(e){}
+    if(aiCtl.cancelWorker)try{aiCtl.cancelWorker()}catch(e){}
     $('#aiProgText').textContent='Membatalkan… menunggu langkah saat ini selesai.';
     this.disabled=true;
   }else{
@@ -2195,6 +2743,9 @@ window.__scanner={
     active:aiActive(p),w:p.ai.canvas.width,h:p.ai.canvas.height,
     inW:p.ai.inW,inH:p.ai.inH}:null},
   aiRunning:function(){return aiRunning},
+  aiWorkerState:function(){return{worker:!!aiWorker,broken:aiWorkerBroken,
+    wakeLock:!!aiWakeLock,lastProg:aiLastProg}},
+  aiPingWorker:function(){return ensureAiWorker().then(function(){return 'ok'})},
   warpQuad:warpQuad,
   exportPdf:exportPdf,
   buildPdf:buildPdf
