@@ -188,6 +188,11 @@ fieldset:disabled{opacity:.45}
 .aiBar{height:8px;border:1px solid var(--rule);background:var(--paper);margin:9px 0 2px}
 #aiProgFill{height:100%;width:0;background:var(--accent);transition:width .2s ease}
 #aiProg .btn{margin-top:9px;min-height:38px;padding:6px 16px}
+#aiServerBox[hidden],#aiLocalBox[hidden]{display:none}
+#aiProgLink{display:inline-block;margin-top:8px;color:var(--accent);font-weight:600;word-break:break-all}
+#aiProgLink[hidden]{display:none}
+.linkbtn{color:var(--accent);font-size:12px;font-weight:600;text-decoration:underline;padding:2px 0;margin-top:4px}
+.linkbtn[hidden]{display:none}
 @media (prefers-reduced-motion:reduce){#aiProgFill{transition:none}}
 #camModal{position:fixed;inset:0;background:rgba(10,10,12,.86);z-index:50;display:none;place-items:center;padding:16px}
 #camModal.show{display:grid}
@@ -314,17 +319,34 @@ fieldset:disabled{opacity:.45}
     </section>
     <section>
       <h2>Perjelas Teks AI</h2>
-      <div class="seg full" id="aiModeSeg" aria-label="Mode kecepatan AI">
-        <button data-m="cepat">Cepat</button>
-        <button data-m="seimbang" class="on">Seimbang</button>
-        <button data-m="maksimal">Maksimal</button>
+      <div class="seg full" id="aiEngineSeg" aria-label="Mode proses AI">
+        <button data-e="server" class="on">Server (cepat)</button>
+        <button data-e="local">Lokal (privat)</button>
       </div>
-      <div class="seg full" id="aiSeg" aria-label="Varian model Swin2SR" style="margin-top:8px">
-        <button data-v="realworld" class="on">RealWorld</button>
-        <button data-v="classical">Classical</button>
+      <div id="aiServerBox">
+        <div class="seg full" id="aiServerScaleSeg" aria-label="Skala Server Free.ai" style="margin-top:8px">
+          <button data-s="2" class="on">2&times; (disarankan)</button>
+          <button data-s="4">4&times;</button>
+        </div>
+        <p class="note">Server Free.ai (Real-ESRGAN Standard) memproses di server, biasanya jauh lebih cepat daripada mode Lokal. Kuota gratis kira-kira 30 gambar per hari untuk seluruh pemakai; bila habis, server menjawab kuota habis dan mode Lokal tetap bisa dipakai.</p>
+        <p class="note">Skala 2&times; lebih aman untuk teks. Real-ESRGAN adalah model generatif, jadi teks sangat kecil, angka, stempel, dan tanda tangan bisa berubah bentuk &mdash; selalu periksa hasil dengan tombol tahan &ldquo;sebelum AI&rdquo; sebelum dipakai.</p>
+        <p class="note" id="aiServerHostNote" hidden></p>
+        <p class="note" id="aiConsentNote"></p>
+        <button class="linkbtn" id="aiConsentRevoke" hidden>Cabut persetujuan Server</button>
       </div>
-      <p class="note" id="aiDesc"></p>
-      <p class="note" id="aiEpNote">Memeriksa WebGPU&hellip;</p>
+      <div id="aiLocalBox" hidden>
+        <div class="seg full" id="aiModeSeg" aria-label="Mode kecepatan AI" style="margin-top:8px">
+          <button data-m="cepat">Cepat</button>
+          <button data-m="seimbang" class="on">Seimbang</button>
+          <button data-m="maksimal">Maksimal</button>
+        </div>
+        <div class="seg full" id="aiSeg" aria-label="Varian model Swin2SR" style="margin-top:8px">
+          <button data-v="realworld" class="on">RealWorld</button>
+          <button data-v="classical">Classical</button>
+        </div>
+        <p class="note" id="aiDesc"></p>
+        <p class="note" id="aiEpNote">Memeriksa WebGPU&hellip;</p>
+      </div>
       <p class="note" id="aiResNote"></p>
       <p class="note" id="aiEstNote"></p>
       <p class="note" id="aiDiag"></p>
@@ -334,7 +356,7 @@ fieldset:disabled{opacity:.45}
         <button class="btn" id="aiCompareBtn" disabled>Tahan: sebelum AI</button>
         <button class="btn" id="aiRevertBtn" disabled>Kembali ke asli</button>
       </div>
-      <p class="note">Foto tidak diunggah; model Swin2SR berjalan di perangkat ini di worker latar, setelah potong dan sebelum filter. Pindah tab tidak menghentikan proses, tetapi menutup browser atau mengunci layar lama bisa menjedanya. Periksa teks kecil, angka, stempel, dan tanda tangan pada hasil sebelum dipakai.</p>
+      <p class="note" id="aiPrivacyNote"></p>
     </section>
     <section>
       <h2>Kertas &amp; ekspor &middot; 300 DPI</h2>
@@ -355,7 +377,7 @@ fieldset:disabled{opacity:.45}
       </div>
       <button class="btn primary big" id="pdfBtn">Unduh PDF semua halaman</button>
       <button class="btn big" id="printBtn">Cetak di tab baru</button>
-      <p class="note">Semua proses berjalan di perangkat ini. Foto tidak diunggah ke mana pun.</p>
+      <p class="note">Scan, filter, dan ekspor berjalan di perangkat ini. Pengecualian: Perjelas Teks AI mode Server mengirim hasil potongan halaman ke Free.ai; mode Lokal tidak mengunggah apa pun.</p>
     </section>
     </fieldset>
     <div id="aiProg" hidden>
@@ -366,6 +388,7 @@ fieldset:disabled{opacity:.45}
         <button class="btn" id="aiConfirmFast">Pakai mode Cepat</button>
         <button class="btn" id="aiConfirmNo">Batal</button>
       </div>
+      <a id="aiProgLink" href="#" target="_blank" rel="noopener" hidden></a>
       <button class="btn" id="aiCancelBtn">Batal</button>
     </div>
   </aside>
@@ -1754,7 +1777,7 @@ function updatePageInfo(composed){
   var ratio=((dist(q[0],q[1])+dist(q[3],q[2]))/2)/Math.max(1,(dist(q[0],q[3])+dist(q[1],q[2]))/2);
   var paperLabel=paper==='crop'?'Sesuai crop':PAPERS[paper].label+(ratio>1?' lanskap':' potret');
   info.textContent='Hal. '+(sel+1)+' dari '+pages.length+' · '+paperLabel+' · rasio '+ratio.toFixed(2)
-    +(aiActive(page)?' · AI '+AI_MODELS[page.ai.variant].label:'');
+    +(aiActive(page)?' · AI '+aiResultLabel(page.ai):'');
 }
 
 /* ================= sinkron kontrol ================= */
@@ -1976,6 +1999,9 @@ function printSheet(){
    Urutan: hasil crop diluruskan -> AI -> filter. Gambar asli utuh di
    page.src; hasil AI hanya berlaku untuk potongan yang sama persis. */
 var AI_MODELS={
+  server:{label:'Server Free.ai',scale:2,
+    desc:'Real-ESRGAN Standard di server Free.ai lewat proxy /api/upscale hosting Vercel. Dokumen dikirim ke Free.ai.',
+    files:{}},
   realworld:{label:'RealWorld',scale:4,
     desc:'Untuk dokumen hasil foto HP yang buram, noise, atau terkompresi.',
     files:{
@@ -2010,6 +2036,29 @@ var ORT_DIST='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
 var AI_OVERLAP=24;
 var AI_STORE_LONG=3508,AI_STORE_PX=12500000; /* batas canvas hasil */
 var aiStore={},aiSeq=0,aiVariant='realworld',aiMode='seimbang',aiRunning=false,aiCtl=null;
+/* Mode Server (Free.ai) jadi default karena Swin2SR lokal terlalu lambat
+   di perangkat Dihyan (5-10 mnt/gambar); mode Lokal (privat) tetap ada.
+   API key tidak pernah ada di HTML: browser memanggil proxy same-origin
+   POST /api/upscale?scale=2|4 (body JPEG) di hosting Vercel, proxy yang
+   membaca env FREE_AI_API_KEY dan meneruskan ke api.free.ai. Di preview
+   Space Muse endpoint itu tidak ada, jadi mode Server hanya berjalan di
+   hosting Vercel repo. */
+var aiEngine='server',aiServerScale=2;
+var AI_SERVER_CAP={2:1754,4:1024}; /* sisi panjang input maks per skala */
+var AI_SERVER_MAX_BYTES=4*1024*1024; /* di bawah batas payload Vercel */
+var aiServerConsent=false;
+try{aiServerConsent=window.localStorage.getItem('wikajaya-server-ai-consent')==='1'}catch(e){}
+function setAiServerConsent(v){
+  aiServerConsent=!!v;
+  try{
+    if(v)window.localStorage.setItem('wikajaya-server-ai-consent','1');
+    else window.localStorage.removeItem('wikajaya-server-ai-consent');
+  }catch(e){/* storage diblokir: persetujuan hanya untuk sesi ini */}
+}
+function aiIsPreviewHost(){
+  var h=location.hostname||'';
+  return h.indexOf('metaaiusercontent')!==-1||h.indexOf('muse.ai')!==-1;
+}
 var aiForceKey=null,aiModelCache={},aiSessionCache={},ortPromise=null,webgpuPromise=null;
 var aiWorker=null,aiWorkerUrl=null,aiWorkerBroken=null,aiJobSeq=0;
 var aiWakeLock=null,aiLastProg=null,aiWasHidden=false,aiProgAt=0;
@@ -2037,8 +2086,8 @@ function aiSufficient(page){
   var d=cropDims(page);
   return Math.max(d.w,d.h)>=aiTargetLong()*0.9;
 }
-function aiForceKeyOf(page){return page.id+':'+aiMode+':'+aiVariant+':'+aiKeyOf(page)}
-function aiModelKey(){return aiMode==='cepat'?'lightweight':aiVariant}
+function aiForceKeyOf(page){return page.id+':'+aiEngine+':'+(aiEngine==='server'?aiServerScale:aiMode+':'+aiVariant)+':'+aiKeyOf(page)}
+function aiModelKey(){return aiEngine==='server'?'server':(aiMode==='cepat'?'lightweight':aiVariant)}
 function aiScale(){return AI_MODELS[aiModelKey()].scale}
 function aiSimd(){
   try{
@@ -2113,8 +2162,45 @@ function aiEstimateText(page){
     +' px, '+g.tiles+' tile dalam '+g.runs+' run. Perkiraan kasar '+range
     +' (tergantung perangkat; ETA pasti tampil setelah tile pertama).';
 }
+function aiResultLabel(ai){
+  if(!ai)return'';
+  if(ai.variant==='server')
+    return 'Server Free.ai '+(ai.serverScale||2)+'\u00d7 (Real-ESRGAN)';
+  return AI_MODELS[ai.variant].label
+    +(ai.mode&&AI_MODES[ai.mode]?' (mode '+AI_MODES[ai.mode].label+')':'');
+}
+function aiServerInputDims(page){
+  var d=cropDims(page),cap=AI_SERVER_CAP[aiServerScale]||1754;
+  var sc=Math.min(1,cap/Math.max(d.w,d.h,1));
+  return{w:Math.max(1,Math.round(d.w*sc)),h:Math.max(1,Math.round(d.h*sc)),cap:cap};
+}
+function aiServerEstimateText(page){
+  var d=aiServerInputDims(page);
+  var outW=Math.min(AI_STORE_LONG,d.w*aiServerScale),outH=Math.min(AI_STORE_LONG,d.h*aiServerScale);
+  return 'Rencana Server: kirim potongan '+d.w+'\u00d7'+d.h+' px (JPEG, maks 4 MB) ke Free.ai, skala '
+    +aiServerScale+'\u00d7, hasil sekitar '+outW+'\u00d7'+outH
+    +' px lalu disesuaikan ke target 300 DPI. Biasanya belasan detik per halaman, tergantung antrean server dan koneksi. Kuota gratis kira-kira 30 gambar/hari.';
+}
 function syncAiControls(page){
-  document.querySelectorAll('#aiModeSeg button').forEach(function(b){
+  document.querySelectorAll('#aiEngineSeg button').forEach(function(b){
+    b.classList.toggle('on',b.dataset.e===aiEngine)});
+  document.querySelectorAll('#aiServerScaleSeg button').forEach(function(b){
+    b.classList.toggle('on',parseInt(b.dataset.s,10)===aiServerScale)});
+  $('#aiServerBox').hidden=aiEngine!=='server';
+  $('#aiLocalBox').hidden=aiEngine!=='local';
+  var hostNote=$('#aiServerHostNote');
+  if(aiIsPreviewHost()){
+    hostNote.hidden=false;
+    hostNote.textContent='Catatan: ini preview Space Muse, endpoint /api/upscale tidak ada di sini, jadi mode Server belum bisa jalan. Mode Server berjalan di hosting Vercel repo WikajayaPrint setelah API key Free.ai diatur di environment variable Vercel. Mode Lokal tetap bisa dipakai di sini.';
+  }else hostNote.hidden=true;
+  $('#aiConsentNote').textContent=aiServerConsent
+    ?'Persetujuan pengiriman ke Free.ai sudah tersimpan di browser ini.'
+    :'Sebelum proses Server pertama, persetujuan pengiriman dokumen ke Free.ai akan diminta sekali.';
+  $('#aiConsentRevoke').hidden=!aiServerConsent;
+  $('#aiPrivacyNote').textContent=aiEngine==='server'
+    ?'Mode Server: hasil potongan halaman (setelah potong, sebelum filter) dikirim ke Free.ai untuk diproses dan tersimpan sementara di sana. Jangan pakai mode ini untuk dokumen yang tidak boleh keluar dari perangkat; pakai mode Lokal (privat) untuk dokumen sensitif.'
+    :'Mode Lokal: foto tidak diunggah; model Swin2SR berjalan di perangkat ini di worker latar, setelah potong dan sebelum filter. Pindah tab tidak menghentikan proses, tetapi menutup browser atau mengunci layar lama bisa menjedanya. Periksa teks kecil, angka, stempel, dan tanda tangan pada hasil sebelum dipakai.';
+document.querySelectorAll('#aiModeSeg button').forEach(function(b){
     b.classList.toggle('on',b.dataset.m===aiMode)});
   document.querySelectorAll('#aiSeg button').forEach(function(b){
     b.classList.toggle('on',b.dataset.v===aiVariant);
@@ -2133,14 +2219,15 @@ function syncAiControls(page){
   }
   var d=cropDims(page),active=aiActive(page),sufficient=aiSufficient(page);
   var note='Potongan saat ini '+d.w+'×'+d.h+' px · target 300 DPI sisi panjang ±'+aiTargetLong()+' px.';
-  if(active)note+=' Hasil AI '+AI_MODELS[page.ai.variant].label
-    +(page.ai.mode?' (mode '+AI_MODES[page.ai.mode].label+')':'')+' aktif untuk potongan ini.';
+  if(active)note+=' Hasil AI '+aiResultLabel(page.ai)+' aktif untuk potongan ini.';
   else if(page.ai)note+=' Hasil AI tidak berlaku karena potongan berubah; proses ulang atau urungkan perubahan crop.';
   else if(sufficient)note+=' Resolusi sumber sudah cukup untuk target, AI biasanya tidak perlu.';
   $('#aiResNote').textContent=note;
-  $('#aiEstNote').textContent=aiEstimateText(page);
+  $('#aiEstNote').textContent=aiEngine==='server'?aiServerEstimateText(page):aiEstimateText(page);
   runBtn.disabled=false;allBtn.disabled=false;
-  runBtn.textContent=(active&&page.ai.variant===aiModelKey()&&page.ai.mode===aiMode)
+  var sameResult=active&&page.ai.variant===aiModelKey()
+    &&(aiEngine==='server'?(page.ai.serverScale||2)===aiServerScale:page.ai.mode===aiMode);
+  runBtn.textContent=sameResult
     ?'Proses ulang halaman ini'
     :(sufficient&&!active&&aiForceKey!==aiForceKeyOf(page))?'Tetap perjelas AI':'Perjelas halaman ini';
   allBtn.textContent=pages.length>1?'Perjelas semua halaman ('+pages.length+')':'Perjelas semua halaman';
@@ -2192,6 +2279,7 @@ function showAiProg(text,pct,running,force){
   aiProgAt=t;
   var wrap=$('#aiProg');
   wrap.hidden=false;
+  if(force)$('#aiProgLink').hidden=true;
   $('#aiProgText').textContent=text;
   $('#aiProgFill').style.width=(pct==null?0:clamp(pct,0,100))+'%';
   var btn=$('#aiCancelBtn');
@@ -2215,19 +2303,28 @@ function aiDiagText(diag,pathNote){
       ?'\nFallback: '+diag.fallbackNotes.join(' '):'');
 }
 /* konfirmasi dalam halaman (bukan dialog browser) sebelum jalur lambat */
-function aiConfirmSlow(text,showFast){
+function aiConfirmSlow(text,showFast,labels){
   return new Promise(function(resolve){
     var wrap=$('#aiProg'),box=$('#aiConfirm');
     wrap.hidden=false;
+    $('#aiProgLink').hidden=true;
     $('#aiProgText').textContent=text;
     $('#aiProgFill').style.width='0%';
     $('#aiCancelBtn').hidden=true;
     $('#aiConfirmFast').hidden=!showFast;
+    if(labels){
+      $('#aiConfirmGo').textContent=labels.go||'Tetap lanjut';
+      $('#aiConfirmFast').textContent=labels.alt||'Pakai mode Cepat';
+      $('#aiConfirmNo').textContent=labels.no||'Batal';
+    }
     box.hidden=false;
     wrap.scrollIntoView({block:'nearest'});
     function done(choice){
       box.hidden=true;
       $('#aiCancelBtn').hidden=false;
+      $('#aiConfirmGo').textContent='Tetap lanjut';
+      $('#aiConfirmFast').textContent='Pakai mode Cepat';
+      $('#aiConfirmNo').textContent='Batal';
       resolve(choice);
     }
     $('#aiConfirmGo').onclick=function(){done('go')};
@@ -2259,8 +2356,10 @@ document.addEventListener('visibilitychange',function(){
   if(document.hidden){
     if(aiRunning){
       aiWasHidden=true;
-      setStatus('Tab berada di latar: proses AI lanjut di worker latar. '
-        +'Bila browser ditutup atau layar dikunci lama, browser bisa menjeda proses.');
+      setStatus(aiEngine==='server'
+        ?'Tab berada di latar: permintaan Server tetap menunggu jawaban Free.ai. Bila browser ditutup, hasil yang belum diterima bisa hilang.'
+        :'Tab berada di latar: proses AI lanjut di worker latar. '
+          +'Bila browser ditutup atau layar dikunci lama, browser bisa menjeda proses.');
     }
     return;
   }
@@ -2268,7 +2367,7 @@ document.addEventListener('visibilitychange',function(){
     showAiProg(aiLastProg.text,aiLastProg.pct,aiLastProg.running,true);
   if(aiRunning){
     acquireAiWakeLock();
-    setStatus('Kembali ke tab ini. Proses AI lanjut di latar selama tab disembunyikan'
+    setStatus('Kembali ke tab ini. Proses AI lanjut selama tab disembunyikan'
       +(aiLastProg?'; status terbaru: '+aiLastProg.text:'')+'.');
   }else if(aiWasHidden&&aiLastProg){
     setStatus(aiLastProg.text);
@@ -2615,9 +2714,12 @@ function canvasFromWorkerResult(res){
   scx.drawImage(full,0,0,stored.width,stored.height);
   return stored;
 }
-function applyAiResult(page,modelKey,canvas,inW,inH,ctx,diag){
+function applyAiResult(page,modelKey,canvas,inW,inH,ctx,diag,opts){
   pushHistory(page);
-  var aiObj={id:++aiSeq,variant:modelKey,mode:aiMode,key:aiKeyOf(page),
+  var aiObj={id:++aiSeq,variant:modelKey,
+    mode:opts&&'mode' in opts?opts.mode:aiMode,
+    serverScale:opts&&opts.serverScale?opts.serverScale:null,
+    key:aiKeyOf(page),
     canvas:canvas,inW:inW,inH:inH,diag:diag||null};
   aiStore[aiObj.id]=aiObj;
   page.ai=aiObj;
@@ -2775,8 +2877,310 @@ async function runAiOnMain(todo,modelKey,ctl,ctx,reason){
     tiles:ctx.stats.tiles,runs:ctx.stats.runs,
     fallbackNotes:ctx.fallbackNotes};
 }
+/* ================= Perjelas Teks AI mode Server (Free.ai) =================
+   Browser -> POST /api/upscale?scale=2|4 (body JPEG hasil crop, sebelum
+   filter) -> proxy Vercel (env FREE_AI_API_KEY) -> api.free.ai
+   Real-ESRGAN Standard. API key tidak ada di HTML ini.
+   Respons proxy: JSON {imageUrl} atau biner gambar langsung; error JSON
+   {error} dengan status 401/403/404/413/429/502/504 ditampilkan apa
+   adanya plus konteks. Hasil masuk state yang sama dengan AI lokal
+   (banding sebelum/sesudah, kembali ke asli, undo/redo). */
+function fmtBytes(n){
+  if(n>=1048576)return (n/1048576).toFixed(2).replace('.',',')+' MB';
+  return Math.max(1,Math.round(n/1024))+' KB';
+}
+async function prepareServerImage(page,scale){
+  var cap=AI_SERVER_CAP[scale]||1754;
+  var canvas=renderScan(page,cap,true,{noAI:true});
+  if(canvas.width<16||canvas.height<16){
+    var small=new Error('Potongan terlalu kecil untuk diproses AI ('+canvas.width+'×'+canvas.height+' px).');
+    small.aiFatal=true;throw small;
+  }
+  var qualities=[0.92,0.85,0.78,0.70,0.62],blob=null,qUsed=0.92,note='';
+  for(var i=0;i<qualities.length;i++){
+    qUsed=qualities[i];
+    blob=await canvasBlob(canvas,'image/jpeg',qUsed);
+    if(blob.size<=AI_SERVER_MAX_BYTES)break;
+  }
+  var shrinks=0;
+  while(blob.size>AI_SERVER_MAX_BYTES&&shrinks<6){
+    var smaller=mkCanvas(canvas.width*0.85,canvas.height*0.85);
+    var cx=ctx2d(smaller);
+    cx.fillStyle='#fff';cx.fillRect(0,0,smaller.width,smaller.height);
+    cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality='high';
+    cx.drawImage(canvas,0,0,smaller.width,smaller.height);
+    canvas=smaller;shrinks++;
+    qUsed=0.8;
+    blob=await canvasBlob(canvas,'image/jpeg',qUsed);
+    if(blob.size>AI_SERVER_MAX_BYTES){qUsed=0.68;blob=await canvasBlob(canvas,'image/jpeg',qUsed)}
+  }
+  if(blob.size>AI_SERVER_MAX_BYTES)
+    throw new Error('Gambar hasil potongan tetap '+fmtBytes(blob.size)
+      +' setelah kualitas dan ukuran diturunkan, melebihi batas kirim 4 MB. '
+      +'Perkecil potongan atau pakai mode Lokal.');
+  if(qUsed<0.92||shrinks)
+    note=' (kualitas JPEG diturunkan ke '+String(qUsed).replace('.',',')
+      +(shrinks?', ukuran dikecilkan '+shrinks+'×':'')
+      +' agar di bawah 4 MB)';
+  return{blob:blob,w:canvas.width,h:canvas.height,quality:qUsed,note:note};
+}
+function decodeBlobToCanvas(blob){
+  if(window.createImageBitmap){
+    return createImageBitmap(blob).then(function(bmp){
+      var c=mkCanvas(bmp.width,bmp.height);
+      ctx2d(c).drawImage(bmp,0,0);
+      if(bmp.close)try{bmp.close()}catch(e){}
+      return c;
+    });
+  }
+  return new Promise(function(resolve,reject){
+    var url=URL.createObjectURL(blob),img=new Image();
+    img.onload=function(){
+      var c=mkCanvas(img.naturalWidth,img.naturalHeight);
+      ctx2d(c).drawImage(img,0,0);
+      URL.revokeObjectURL(url);resolve(c);
+    };
+    img.onerror=function(){URL.revokeObjectURL(url);
+      reject(new Error('Hasil dari server tidak bisa dibaca sebagai gambar.'))};
+    img.src=url;
+  });
+}
+function fitServerCanvas(canvas){
+  /* sesuaikan ke batas simpan yang sama dengan jalur lokal (sekitar
+     target 300 DPI); tidak pernah memperbesar melebihi hasil server */
+  var s=Math.min(1,AI_STORE_LONG/Math.max(canvas.width,canvas.height),
+    Math.sqrt(AI_STORE_PX/(canvas.width*canvas.height)));
+  if(s>=0.999)return canvas;
+  var out=mkCanvas(canvas.width*s,canvas.height*s),cx=ctx2d(out);
+  cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality='high';
+  cx.drawImage(canvas,0,0,out.width,out.height);
+  return out;
+}
+function serverHttpError(status,proxyMsg){
+  var ctxMsg;
+  if(status===404)
+    ctxMsg='Endpoint /api/upscale tidak ditemukan (HTTP 404). Mode Server hanya berjalan di hosting Vercel repo WikajayaPrint, bukan di preview Space Muse.';
+  else if(status===401||status===403)
+    ctxMsg='Server menolak permintaan (HTTP '+status+'). Kemungkinan API key Free.ai belum diatur atau salah di environment variable FREE_AI_API_KEY pada Vercel.';
+  else if(status===429)
+    ctxMsg='Kuota Free.ai habis atau terlalu banyak permintaan (HTTP 429). Kuota gratis kira-kira 30 gambar per hari; coba lagi nanti atau pakai mode Lokal.';
+  else if(status===413)
+    ctxMsg='Gambar terlalu besar untuk server (HTTP 413), melebihi batas Free.ai 10 MB atau batas payload hosting.';
+  else if(status===502||status===504)
+    ctxMsg='Server Free.ai gagal atau timeout (HTTP '+status+'). Coba lagi; bila berulang, pakai mode Lokal.';
+  else
+    ctxMsg='Proxy /api/upscale menjawab HTTP '+status+'.';
+  return new Error(ctxMsg+(proxyMsg?' Pesan server: '+proxyMsg:''));
+}
+async function fetchServerPage(page,scale,ctl,onPhase){
+  var t0=performance.now(),phaseText='',phasePct=0;
+  function setPhase(text,pct){
+    phaseText=text;phasePct=pct;
+    onPhase(text+' · '+Math.floor((performance.now()-t0)/1000)+' dtk',pct);
+  }
+  var timer=setInterval(function(){setPhase(phaseText,phasePct)},500);
+  try{
+    setPhase('Menyiapkan gambar hasil potongan…',5);
+    var prep=await prepareServerImage(page,scale);
+    if(ctl.cancelled)throw aiCancelledError();
+    setPhase('Mengirim '+prep.w+'×'+prep.h+' px ('+fmtBytes(prep.blob.size)+')'
+      +prep.note+' ke Free.ai skala '+scale+'×, menunggu hasil…',20);
+    var resp;
+    try{
+      resp=await fetch('/api/upscale?scale='+scale,{
+        method:'POST',
+        headers:{'Content-Type':'image/jpeg'},
+        body:prep.blob,
+        signal:ctl.abort.signal
+      });
+    }catch(e){
+      if(ctl.cancelled||(e&&e.name==='AbortError'))throw aiCancelledError();
+      throw new Error('Gagal menghubungi proxy /api/upscale ('+(e.message||e)
+        +'). Mode Server hanya berjalan di hosting Vercel repo WikajayaPrint '
+        +'(bukan di preview Space Muse); periksa juga koneksi internet. '
+        +'Mode Lokal tetap bisa dipakai.');
+    }
+    var ct=(resp.headers.get('content-type')||'').toLowerCase();
+    var blob=null;
+    if(!resp.ok){
+      var proxyMsg='';
+      try{
+        if(ct.indexOf('json')!==-1){
+          var ej=await resp.json();
+          proxyMsg=(ej&&(ej.error||ej.message))||'';
+        }else{
+          var et=await resp.text();
+          if(et&&et.length<300&&et.indexOf('<')===-1)proxyMsg=et.trim();
+        }
+      }catch(e){/* badan error tidak terbaca: status saja cukup */}
+      if(ctl.cancelled)throw aiCancelledError();
+      throw serverHttpError(resp.status,proxyMsg);
+    }
+    if(ct.indexOf('json')!==-1){
+      var data=await resp.json().catch(function(){return null});
+      var imageUrl=data&&(data.imageUrl||data.image_url||data.url||data.outputUrl);
+      if(!imageUrl){
+        if(data&&(data.error||data.message))
+          throw new Error('Server Free.ai mengembalikan error: '+(data.error||data.message));
+        throw new Error('Respons proxy tidak berisi imageUrl hasil (isi: '
+          +(data?Object.keys(data).join(', '):'bukan JSON valid')+').');
+      }
+      setPhase('Hasil siap di server, mengunduh gambar hasil…',70);
+      try{
+        var r2=await fetch(imageUrl,{signal:ctl.abort.signal});
+        if(!r2.ok)throw new Error('HTTP '+r2.status);
+        blob=await r2.blob();
+      }catch(e){
+        if(ctl.cancelled||(e&&e.name==='AbortError'))throw aiCancelledError();
+        var err=new Error('Hasil Free.ai sudah jadi, tetapi gambar hasil gagal '
+          +'diunduh dari tautannya ('+(e.message||e)+'), kemungkinan diblokir '
+          +'CORS browser. Buka tautan hasil di bawah ini untuk melihat/menyimpan '
+          +'gambarnya manual; halaman di Scanner tidak diubah.');
+        err.resultUrl=imageUrl;
+        throw err;
+      }
+    }else if(ct.indexOf('image/')===0||ct.indexOf('octet-stream')!==-1||ct===''){
+      setPhase('Menerima gambar hasil dari server…',70);
+      blob=await resp.blob();
+    }else{
+      var txt=await resp.text().catch(function(){return''});
+      if(ct.indexOf('text/html')!==-1||txt.trim().charAt(0)==='<')
+        throw serverHttpError(404,'');
+      throw new Error('Respons proxy berformat tidak dikenal (Content-Type: '
+        +ct+'). Halaman tidak diubah.');
+    }
+    if(ctl.cancelled)throw aiCancelledError();
+    if(!blob||!blob.size)
+      throw new Error('Server mengembalikan gambar kosong. Halaman tidak diubah.');
+    setPhase('Membaca gambar hasil ('+fmtBytes(blob.size)+')…',90);
+    var canvas;
+    try{canvas=await decodeBlobToCanvas(blob)}
+    catch(e){
+      if(ctl.cancelled)throw aiCancelledError();
+      throw new Error('Gambar hasil dari server tidak bisa dibaca ('+(e.message||e)+').');
+    }
+    var fitted=fitServerCanvas(canvas);
+    var ms=Math.round(performance.now()-t0);
+    return{canvas:fitted,inW:prep.w,inH:prep.h,ms:ms,
+      diag:{engine:'server',scale:scale,ms:ms,
+        sentBytes:prep.blob.size,sentQuality:prep.quality,
+        resultBytes:blob.size,
+        outW:canvas.width,outH:canvas.height,
+        storedW:fitted.width,storedH:fitted.height}};
+  }finally{
+    clearInterval(timer);
+  }
+}
+async function runServerAI(list,single){
+  var scale=aiServerScale;
+  if(single){
+    var page0=list[0];
+    if(aiSufficient(page0)&&!aiActive(page0)&&aiForceKey!==aiForceKeyOf(page0)){
+      aiForceKey=aiForceKeyOf(page0);
+      syncControls();
+      setStatus('Resolusi sumber sudah cukup untuk target 300 DPI. Tekan "Perjelas halaman ini" sekali lagi bila tetap ingin memproses.');
+      return;
+    }
+  }
+  var todo=[],skippedDone=0,skippedSufficient=0;
+  list.forEach(function(page){
+    if(!single&&aiActive(page)&&page.ai.variant==='server'&&(page.ai.serverScale||2)===scale){skippedDone++;return}
+    if(!single&&aiSufficient(page)&&!aiActive(page)){skippedSufficient++;return}
+    todo.push(page);
+  });
+  if(!todo.length){
+    setStatus('Tidak ada halaman yang perlu diproses: '
+      +(skippedDone?skippedDone+' sudah memakai Server Free.ai '+scale+'×. ':'')
+      +(skippedSufficient?skippedSufficient+' resolusinya sudah cukup.':''));
+    return;
+  }
+  if(!aiServerConsent){
+    var choice=await aiConfirmSlow(
+      'Mode Server mengirim hasil potongan '+todo.length+' halaman ke Free.ai '
+      +'(pihak ketiga) untuk diproses dengan Real-ESRGAN, dan gambar tersimpan '
+      +'sementara di server mereka. Jangan kirim dokumen yang tidak boleh keluar '
+      +'dari perangkat ini; untuk dokumen sensitif pakai mode Lokal (privat).\n'
+      +'Persetujuan ini diingat di browser ini dan bisa dicabut kapan saja.',
+      true,
+      {go:'Setuju, kirim ke Free.ai',alt:'Pakai Lokal (privat)',no:'Batal'});
+    if(choice==='no'){
+      showAiProg('Proses Server dibatalkan sebelum mulai. Tidak ada yang dikirim, halaman tidak diubah.',null,false,true);
+      setStatus('Proses Server dibatalkan sebelum mulai. Tidak ada yang dikirim.');
+      return;
+    }
+    if(choice==='fast'){
+      aiEngine='local';
+      if(single)aiForceKey=aiForceKeyOf(list[0]);
+      syncControls();
+      setStatus('Beralih ke mode Lokal (privat): Swin2SR di perangkat ini, tidak ada yang diunggah.');
+      return runAI(list,single);
+    }
+    setAiServerConsent(true);
+    syncControls();
+  }
+  aiRunning=true;
+  var ctl={cancelled:false,cancelWorker:null,
+    abort:(window.AbortController?new AbortController():{signal:undefined,abort:function(){}})};
+  aiCtl=ctl;
+  showAiProg('Menyiapkan Perjelas Teks AI Server Free.ai '+scale+'×…\n'
+    +aiServerEstimateText(todo[0]),0,true,true);
+  syncControls();
+  $('#aiProg').scrollIntoView({block:'nearest'});
+  acquireAiWakeLock();
+  var ctx={donePages:0,applied:{}};
+  var times=[],tAll=performance.now();
+  try{
+    for(var i=0;i<todo.length;i++){
+      var page=todo[i];
+      var result=await fetchServerPage(page,scale,ctl,function(text,pct){
+        showAiProg('Halaman '+(i+1)+' dari '+todo.length+' · '+text,
+          (i+Math.min(100,Math.max(0,pct||0))/100)/todo.length*100,true);
+      });
+      if(ctl.cancelled)throw aiCancelledError();
+      applyAiResult(page,'server',result.canvas,result.inW,result.inH,ctx,
+        result.diag,{mode:null,serverScale:scale});
+      times.push(result.ms);
+    }
+    var totalMs=Math.round(performance.now()-tAll);
+    var summary='Perjelas Teks AI Server Free.ai '+scale+'× selesai: '
+      +ctx.donePages+' halaman dalam '+fmtDur(totalMs)
+      +' (per halaman: '+times.map(function(t){return fmtDur(t)}).join(', ')+')'
+      +(skippedDone?', '+skippedDone+' dilewati (sudah Server '+scale+'×)':'')
+      +(skippedSufficient?', '+skippedSufficient+' dilewati (resolusi sudah cukup)':'')
+      +'. Periksa teks kecil, angka, dan stempel dengan tombol tahan "sebelum AI" sebelum ekspor.';
+    $('#aiDiag').textContent='Diagnostik Server: skala '+scale+'×, total '
+      +fmtDur(totalMs)+' untuk '+ctx.donePages+' halaman.';
+    showAiProg(summary,100,false,true);
+    setStatus(summary);
+  }catch(e){
+    var msg;
+    if(e.aiCancelled||ctl.cancelled){
+      msg='Proses Server dibatalkan. '+ctx.donePages
+        +' halaman selesai; halaman yang sedang diproses tidak diubah.';
+      showAiProg(msg,null,false,true);
+      setStatus(msg);
+    }else{
+      msg=(e.message||String(e))+' '
+        +(ctx.donePages?ctx.donePages+' halaman sebelumnya sudah selesai dan tidak diulang; halaman yang gagal tidak diubah.'
+                       :'Halaman tidak diubah.');
+      showAiProg(msg,null,false,true);
+      if(e.resultUrl){
+        var link=$('#aiProgLink');
+        link.href=e.resultUrl;
+        link.textContent='Buka gambar hasil Free.ai';
+        link.hidden=false;
+      }
+      setStatus(msg,true);
+    }
+  }finally{
+    releaseAiWakeLock();
+    aiRunning=false;aiCtl=null;
+    refreshAll();
+  }
+}
 async function runAI(list,single){
   if(aiRunning||!list.length)return;
+  if(aiEngine==='server')return runServerAI(list,single);
   if(single){
     var page0=list[0];
     if(aiSufficient(page0)&&!aiActive(page0)&&aiForceKey!==aiForceKeyOf(page0)){
@@ -2892,6 +3296,29 @@ document.querySelectorAll('#aiSeg button').forEach(function(b){
     aiVariant=b.dataset.v;aiForceKey=null;
     syncControls();
   });
+});
+document.querySelectorAll('#aiEngineSeg button').forEach(function(b){
+  b.addEventListener('click',function(){
+    if(aiEngine===b.dataset.e)return;
+    aiEngine=b.dataset.e;aiForceKey=null;
+    syncControls();
+    setStatus(aiEngine==='server'
+      ?'Mode Server (cepat): hasil potongan dikirim ke Free.ai. Persetujuan diminta sebelum proses pertama.'
+      :'Mode Lokal (privat): Swin2SR di perangkat ini, tidak ada yang diunggah.');
+  });
+});
+document.querySelectorAll('#aiServerScaleSeg button').forEach(function(b){
+  b.addEventListener('click',function(){
+    var sc=parseInt(b.dataset.s,10);
+    if(aiServerScale===sc)return;
+    aiServerScale=sc;aiForceKey=null;
+    syncControls();
+  });
+});
+$('#aiConsentRevoke').addEventListener('click',function(){
+  setAiServerConsent(false);
+  syncControls();
+  setStatus('Persetujuan Server dicabut. Proses Server berikutnya akan meminta persetujuan lagi.');
 });
 $('#aiRunBtn').addEventListener('click',function(){
   var page=cur();if(page)runAI([page],true);
@@ -3138,10 +3565,16 @@ window.__scanner={
   },
   aiActive:function(i){return aiActive(pages[i])},
   aiInfo:function(i){var p=pages[i];return p&&p.ai?{variant:p.ai.variant,
-    mode:p.ai.mode||null,diag:p.ai.diag||null,
+    mode:p.ai.mode||null,serverScale:p.ai.serverScale||null,diag:p.ai.diag||null,
     active:aiActive(p),w:p.ai.canvas.width,h:p.ai.canvas.height,
     inW:p.ai.inW,inH:p.ai.inH}:null},
   aiMode:function(){return aiMode},
+  aiEngine:function(){return aiEngine},
+  setAiEngine:function(e){if(e==='server'||e==='local'){aiEngine=e;aiForceKey=null;syncControls()}return aiEngine},
+  aiServerScale:function(){return aiServerScale},
+  setAiServerScale:function(sc){if(sc===2||sc===4){aiServerScale=sc;aiForceKey=null;syncControls()}return aiServerScale},
+  aiServerConsent:function(){return aiServerConsent},
+  setAiServerConsent:function(v){setAiServerConsent(v);syncControls();return aiServerConsent},
   aiRunning:function(){return aiRunning},
   aiWorkerState:function(){return{worker:!!aiWorker,broken:aiWorkerBroken,
     wakeLock:!!aiWakeLock,lastProg:aiLastProg}},

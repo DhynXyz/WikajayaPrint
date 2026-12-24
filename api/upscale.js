@@ -1,0 +1,167 @@
+// Wikajaya Scanner — proxy mode Server (Free.ai Real-ESRGAN).
+// API key hanya dibaca dari environment variable FREE_AI_API_KEY di Vercel,
+// tidak pernah dikirim ke browser.
+//
+// Kontrak:
+//   GET  /api/upscale            -> { ok: true, configured: boolean }
+//   POST /api/upscale?scale=2|4  body blob gambar (jpeg/png/webp, maks 4 MB)
+//        -> JSON { imageUrl } | biner gambar | JSON { error } + status HTTP
+
+const FREE_AI_ENDPOINT = "https://api.free.ai/v1/image/upscale/";
+const MAX_BYTES = 4 * 1024 * 1024;
+const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const RATE_LIMIT_PER_HOUR = 60;
+
+// Rate limit best-effort per IP (memori instance serverless, reset saat cold start).
+const hits = new Map();
+
+function jsonError(status, message) {
+  return new Response(JSON.stringify({ error: message }), {
+    status,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}
+
+function findImageUrl(value, depth = 0) {
+  if (!value || depth > 4) return null;
+  if (typeof value === "string") {
+    return /^https?:\/\/\S+\.(png|jpe?g|webp)(\?\S*)?$/i.test(value) ? value : null;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findImageUrl(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (typeof value === "object") {
+    const preferred = ["imageUrl", "image_url", "output_url", "outputUrl", "url", "image", "result", "data", "output"];
+    for (const key of preferred) {
+      if (key in value) {
+        const found = findImageUrl(value[key], depth + 1);
+        if (found) return found;
+      }
+    }
+    for (const item of Object.values(value)) {
+      const found = findImageUrl(item, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function upstreamMessage(data, fallback) {
+  if (data && typeof data === "object") {
+    const msg = data.error?.message || data.error || data.message || data.detail;
+    if (typeof msg === "string" && msg.trim()) return msg.trim().slice(0, 300);
+  }
+  return fallback;
+}
+
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+
+    if (request.method === "GET") {
+      return new Response(
+        JSON.stringify({ ok: true, configured: Boolean(process.env.FREE_AI_API_KEY) }),
+        { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } },
+      );
+    }
+    if (request.method !== "POST") return jsonError(405, "Metode tidak didukung.");
+
+    const origin = request.headers.get("origin");
+    if (origin) {
+      try {
+        if (new URL(origin).host !== url.host) return jsonError(403, "Origin tidak diizinkan.");
+      } catch {
+        return jsonError(403, "Origin tidak valid.");
+      }
+    }
+
+    const apiKey = process.env.FREE_AI_API_KEY;
+    if (!apiKey) {
+      return jsonError(401, "FREE_AI_API_KEY belum diatur di environment variable Vercel.");
+    }
+
+    const ip = (request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const now = Date.now();
+    const recent = (hits.get(ip) || []).filter((t) => now - t < 3600_000);
+    if (recent.length >= RATE_LIMIT_PER_HOUR) {
+      return jsonError(429, "Terlalu banyak permintaan dari alamat ini. Coba lagi nanti.");
+    }
+    recent.push(now);
+    hits.set(ip, recent);
+
+    const scale = url.searchParams.get("scale") === "4" ? "4" : "2";
+    const contentType = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!ALLOWED_TYPES.has(contentType)) {
+      return jsonError(415, "Format gambar harus JPEG, PNG, atau WebP.");
+    }
+
+    const body = await request.arrayBuffer();
+    if (!body.byteLength) return jsonError(400, "Gambar kosong.");
+    if (body.byteLength > MAX_BYTES) {
+      return jsonError(413, "Gambar terlalu besar untuk mode Server (maks 4 MB).");
+    }
+
+    const ext = contentType === "image/png" ? "png" : contentType === "image/webp" ? "webp" : "jpg";
+    const form = new FormData();
+    form.append("image", new Blob([body], { type: contentType }), `dokumen.${ext}`);
+    form.append("scale", scale);
+
+    let upstream;
+    try {
+      upstream = await fetch(FREE_AI_ENDPOINT, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+        signal: AbortSignal.timeout(120_000),
+      });
+    } catch (err) {
+      const timedOut = err && (err.name === "TimeoutError" || err.name === "AbortError");
+      return jsonError(
+        timedOut ? 504 : 502,
+        timedOut
+          ? "Free.ai tidak merespons dalam 120 detik. Coba lagi."
+          : "Gagal menghubungi Free.ai. Coba lagi.",
+      );
+    }
+
+    const upstreamType = (upstream.headers.get("content-type") || "").toLowerCase();
+
+    if (upstream.ok && upstreamType.startsWith("image/")) {
+      const bytes = await upstream.arrayBuffer();
+      return new Response(bytes, {
+        headers: { "Content-Type": upstreamType.split(";")[0], "Cache-Control": "no-store" },
+      });
+    }
+
+    let data = null;
+    try {
+      data = await upstream.json();
+    } catch {
+      data = null;
+    }
+
+    if (!upstream.ok) {
+      const status = [401, 403, 413, 429].includes(upstream.status) ? upstream.status : 502;
+      const fallback =
+        upstream.status === 401 || upstream.status === 403
+          ? "API key Free.ai ditolak. Periksa FREE_AI_API_KEY di Vercel."
+          : upstream.status === 429
+            ? "Kuota gratis Free.ai hari ini habis. Coba lagi besok atau pakai mode Lokal."
+            : "Free.ai gagal memproses gambar.";
+      return jsonError(status, upstreamMessage(data, fallback));
+    }
+
+    const imageUrl = findImageUrl(data);
+    if (imageUrl) {
+      return new Response(JSON.stringify({ imageUrl, scale: Number(scale) }), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
+
+    return jsonError(502, upstreamMessage(data, "Free.ai tidak mengembalikan gambar hasil."));
+  },
+};
