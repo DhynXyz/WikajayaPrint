@@ -178,6 +178,15 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
 .half .btn{min-height:38px;justify-content:center}
 fieldset{border:0;min-width:0}
 fieldset:disabled{opacity:.45}
+/* Perjelas Teks AI (Swin2SR): progress di luar fieldset agar tombol
+   batal tetap aktif saat kontrol lain dikunci selama proses */
+#aiProg{padding:12px 14px 13px;border-bottom:1px solid var(--rule);background:var(--paper2)}
+#aiProg[hidden]{display:none}
+#aiProgText{font-size:12.5px;line-height:1.5}
+.aiBar{height:8px;border:1px solid var(--rule);background:var(--paper);margin:9px 0 2px}
+#aiProgFill{height:100%;width:0;background:var(--accent);transition:width .2s ease}
+#aiProg .btn{margin-top:9px;min-height:38px;padding:6px 16px}
+@media (prefers-reduced-motion:reduce){#aiProgFill{transition:none}}
 #camModal{position:fixed;inset:0;background:rgba(10,10,12,.86);z-index:50;display:none;place-items:center;padding:16px}
 #camModal.show{display:grid}
 .camBox{background:var(--paper);max-width:640px;width:100%;border:1px solid var(--rule)}
@@ -302,6 +311,23 @@ fieldset:disabled{opacity:.45}
       </div>
     </section>
     <section>
+      <h2>Perjelas Teks AI</h2>
+      <div class="seg full" id="aiSeg" aria-label="Varian model Swin2SR">
+        <button data-v="realworld" class="on">RealWorld</button>
+        <button data-v="classical">Classical</button>
+      </div>
+      <p class="note" id="aiDesc"></p>
+      <p class="note" id="aiEpNote">Memeriksa WebGPU&hellip;</p>
+      <p class="note" id="aiResNote"></p>
+      <button class="btn primary big" id="aiRunBtn">Perjelas halaman ini</button>
+      <button class="btn big" id="aiAllBtn">Perjelas semua halaman</button>
+      <div class="half">
+        <button class="btn" id="aiCompareBtn" disabled>Tahan: sebelum AI</button>
+        <button class="btn" id="aiRevertBtn" disabled>Kembali ke asli</button>
+      </div>
+      <p class="note">Foto tidak diunggah; model Swin2SR berjalan di perangkat ini, setelah potong dan sebelum filter. Periksa teks kecil, angka, stempel, dan tanda tangan pada hasil sebelum dipakai.</p>
+    </section>
+    <section>
       <h2>Kertas &amp; ekspor &middot; 300 DPI</h2>
       <div class="seg full" id="paperSeg">
         <button data-p="a4" class="on">A4</button>
@@ -323,6 +349,11 @@ fieldset:disabled{opacity:.45}
       <p class="note">Semua proses berjalan di perangkat ini. Foto tidak diunggah ke mana pun.</p>
     </section>
     </fieldset>
+    <div id="aiProg" hidden>
+      <div id="aiProgText" role="status">Menyiapkan AI&hellip;</div>
+      <div class="aiBar" aria-hidden="true"><div id="aiProgFill"></div></div>
+      <button class="btn" id="aiCancelBtn">Batal</button>
+    </div>
   </aside>
 </main>
 </div>
@@ -334,15 +365,15 @@ fieldset:disabled{opacity:.45}
   </div>
   <nav class="side-nav" aria-label="Alat Wikajaya">
     <div class="side-label">Alat Wikajaya</div>
+    <a class="side-link active" id="sideScanner" href="./" aria-current="page">
+      <span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M4 12h16"/></svg></span>
+      <span class="side-text"><span class="side-name">Wikajaya Scanner</span><span class="side-sub">Scan dokumen dari foto</span></span>
+      <span class="side-badge">Aktif</span>
+    </a>
     <a class="side-link" id="sidePrint" href="../">
       <span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"><path d="M7 8V3h10v5"/><rect x="4" y="8" width="16" height="8"/><path d="M7 13h10v8H7z"/></svg></span>
       <span class="side-text"><span class="side-name">Wikajaya Print</span><span class="side-sub">Cetak pas foto</span></span>
       <span class="side-arrow" aria-hidden="true">&#8594;</span>
-    </a>
-        <a class="side-link active" id="sideScanner" href="./" aria-current="page">
-      <span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M4 12h16"/></svg></span>
-      <span class="side-text"><span class="side-name">Wikajaya Scanner</span><span class="side-sub">Scan dokumen dari foto</span></span>
-      <span class="side-badge">Aktif</span>
     </a>
   </nav>
 </aside>
@@ -761,8 +792,21 @@ function rotatedCanvas(page,maxDim){
   cx.drawImage(src,-sw*scale/2,-sh*scale/2,sw*scale,sh*scale);
   return out;
 }
-/* hasil warp+filter; maxLong membatasi sisi terpanjang (px) */
-function renderScan(page,maxLong,skipFilter){
+/* hasil warp+filter; maxLong membatasi sisi terpanjang (px).
+   Bila hasil Perjelas Teks AI aktif untuk potongan ini, canvas AI
+   (sudah terpotong+terluruskan, belum difilter) menjadi sumbernya,
+   supaya preview, filter, ekspor, PDF, dan cetak konsisten.
+   opts.noAI memaksa jalur asli (untuk banding sebelum/sesudah). */
+function renderScan(page,maxLong,skipFilter,opts){
+  if(!(opts&&opts.noAI)&&aiActive(page)){
+    var aiC=page.ai.canvas;
+    var aScale=Math.min(1,maxLong/Math.max(aiC.width,aiC.height,1));
+    var aOut=mkCanvas(aiC.width*aScale,aiC.height*aScale),aCx=ctx2d(aOut);
+    aCx.fillStyle='#fff';aCx.fillRect(0,0,aOut.width,aOut.height);
+    aCx.imageSmoothingEnabled=true;aCx.imageSmoothingQuality='high';
+    aCx.drawImage(aiC,0,0,aOut.width,aOut.height);
+    return processCanvas(aOut,page,skipFilter);
+  }
   var rot=rotatedCanvas(page,0);
   var q=page.corners.map(function(p){return{x:p.x*rot.width,y:p.y*rot.height}});
   var wPx=(dist(q[0],q[1])+dist(q[3],q[2]))/2;
@@ -775,10 +819,10 @@ function renderScan(page,maxLong,skipFilter){
   return processCanvas(out,page,skipFilter);
 }
 /* susun hasil ke kertas putih; dpi menentukan resolusi */
-function composePage(page,dpi,skipFilter){
+function composePage(page,dpi,skipFilter,opts){
   var scanMax,scan;
   if(paper==='crop'||!PAPERS[paper]){
-    scan=renderScan(page,Math.round(11.7*dpi),skipFilter);
+    scan=renderScan(page,Math.round(11.7*dpi),skipFilter,opts);
     return{canvas:scan,wMm:scan.width/dpi*25.4,hMm:scan.height/dpi*25.4};
   }
   var p=PAPERS[paper];
@@ -789,7 +833,7 @@ function composePage(page,dpi,skipFilter){
   var wMm=landscape?p.h:p.w, hMm=landscape?p.w:p.h;
   var W=Math.round(wMm/25.4*dpi),H=Math.round(hMm/25.4*dpi);
   scanMax=Math.max(W,H);
-  scan=renderScan(page,scanMax,skipFilter);
+  scan=renderScan(page,scanMax,skipFilter,opts);
   var out=mkCanvas(W,H),cx=ctx2d(out);
   cx.fillStyle='#fff';cx.fillRect(0,0,W,H);
   var m=marginMm/25.4*dpi;
@@ -803,7 +847,7 @@ function composePage(page,dpi,skipFilter){
 /* ================= riwayat undo/redo ================= */
 function snapshot(page){
   return JSON.stringify({corners:page.corners,mode:page.mode,filter:page.filter,
-    adj:page.adj,rotation:page.rotation});
+    adj:page.adj,rotation:page.rotation,aiId:page.ai?page.ai.id:null});
 }
 function pushHistory(page){
   page.undo.push(snapshot(page));
@@ -815,6 +859,7 @@ function applySnapshot(page,s){
   var o=JSON.parse(s);
   page.corners=o.corners;page.mode=o.mode;page.filter=o.filter;
   page.adj=o.adj;page.rotation=o.rotation;
+  page.ai=(o.aiId&&aiStore[o.aiId])?aiStore[o.aiId]:null;
 }
 function syncUndoBtns(){
   var p=cur();
@@ -822,12 +867,14 @@ function syncUndoBtns(){
   $('#redoBtn').disabled=!p||!p.redo.length;
 }
 function doUndo(){
+  if(aiRunning)return;
   var p=cur();if(!p||!p.undo.length)return;
   p.redo.push(snapshot(p));
   applySnapshot(p,p.undo.pop());
   refreshAll();setStatus('Diurungkan.');
 }
 function doRedo(){
+  if(aiRunning)return;
   var p=cur();if(!p||!p.redo.length)return;
   p.undo.push(snapshot(p));
   applySnapshot(p,p.redo.pop());
@@ -837,7 +884,7 @@ function doRedo(){
 /* ================= tambah halaman ================= */
 function makePage(srcCanvas,name){
   var page={id:++pageSeq,name:name||('Halaman '+pageSeq),src:srcCanvas,rotation:0,
-    corners:fullQuad(),mode:'persp',filter:'auto',adj:defaultAdj(),undo:[],redo:[],thumbDirty:true};
+    corners:fullQuad(),mode:'persp',filter:'auto',adj:defaultAdj(),undo:[],redo:[],thumbDirty:true,ai:null};
   var detected=autoDetect(srcCanvas);
   if(detected)page.corners=detected;
   page.detected=!!detected;
@@ -872,6 +919,7 @@ function loadFileToCanvas(file){
   });
 }
 function addFiles(files){
+  if(aiRunning){setStatus('Tunggu proses AI selesai atau batalkan dulu.',true);return}
   var imgs=Array.prototype.filter.call(files,function(f){return f.type&&f.type.indexOf('image/')===0});
   if(!imgs.length){setStatus('Tidak ada file gambar yang dipilih.',true);return}
   setStatus('Memuat '+imgs.length+' foto…');
@@ -929,6 +977,7 @@ function renderStrip(){
     b.addEventListener('dragleave',function(){b.classList.remove('dropbefore')});
     b.addEventListener('drop',function(e){
       e.preventDefault();b.classList.remove('dropbefore');
+      if(aiRunning)return;
       var from=parseInt(e.dataTransfer.getData('text/plain'),10);
       if(isNaN(from)||from===i)return;
       var moved=pages.splice(from,1)[0];
@@ -1080,7 +1129,7 @@ function attachHandleDrag(handle,idx){
       handle.removeEventListener('pointerup',up);
       handle.removeEventListener('pointercancel',up);
       loupe.style.display='none';
-      refreshThumbsDebounced();syncUndoBtns();
+      refreshThumbsDebounced();syncUndoBtns();syncControls();
     }
     handle.addEventListener('pointermove',move);
     handle.addEventListener('pointerup',up);
@@ -1111,7 +1160,7 @@ overlay.addEventListener('pointerdown',function(e){
     overlay.removeEventListener('pointermove',move);
     overlay.removeEventListener('pointerup',up);
     overlay.removeEventListener('pointercancel',up);
-    refreshThumbsDebounced();syncUndoBtns();
+    refreshThumbsDebounced();syncUndoBtns();syncControls();
   }
   overlay.addEventListener('pointermove',move);
   overlay.addEventListener('pointerup',up);
@@ -1131,7 +1180,10 @@ var renderResultDebounced=debounce(function(){renderResult()},50);
 function renderResult(){
   var page=cur();if(!page)return;
   var dpi=110;
-  var composed=composePage(page,dpi,compare);
+  /* tahan bandingkan: bila AI aktif tampilkan sebelum AI (filter sama),
+     bila tidak, perilaku lama yaitu gambar asli tanpa filter */
+  var beforeAI=compare&&aiActive(page);
+  var composed=composePage(page,dpi,compare&&!beforeAI,beforeAI?{noAI:true}:null);
   resultCanvas.width=composed.canvas.width;
   resultCanvas.height=composed.canvas.height;
   ctx2d(resultCanvas).drawImage(composed.canvas,0,0);
@@ -1260,7 +1312,8 @@ function updatePageInfo(composed){
   var q=page.corners.map(function(p){return{x:p.x*rot.width,y:p.y*rot.height}});
   var ratio=((dist(q[0],q[1])+dist(q[3],q[2]))/2)/Math.max(1,(dist(q[0],q[3])+dist(q[1],q[2]))/2);
   var paperLabel=paper==='crop'?'Sesuai crop':PAPERS[paper].label+(ratio>1?' lanskap':' potret');
-  info.textContent='Hal. '+(sel+1)+' dari '+pages.length+' · '+paperLabel+' · rasio '+ratio.toFixed(2);
+  info.textContent='Hal. '+(sel+1)+' dari '+pages.length+' · '+paperLabel+' · rasio '+ratio.toFixed(2)
+    +(aiActive(page)?' · AI '+AI_MODELS[page.ai.variant].label:'');
 }
 
 /* ================= sinkron kontrol ================= */
@@ -1301,7 +1354,8 @@ var sliderEls={};
 })();
 function syncControls(){
   var page=cur();
-  $('#ctlField').disabled=!page;
+  $('#ctlField').disabled=!page||aiRunning;
+  syncAiControls(page);
   $('#empty').classList.toggle('hide',!!page);
   $('#viewCrop').classList.toggle('on',view==='crop');
   $('#viewResult').classList.toggle('on',view==='result');
@@ -1458,9 +1512,475 @@ function printSheet(){
   }).catch(function(e){setStatus('Gagal menyiapkan cetak: '+e.message,true)});
 }
 
+/* ================= Perjelas Teks AI (Swin2SR) =================
+   Model penuh (bukan lightweight, bukan GAN) agar huruf tidak berubah
+   bentuk: RealWorld x4 untuk foto HP, Classical x4 untuk sumber bersih.
+   Inferensi 100% di browser via ONNX Runtime Web (WebGPU, fallback
+   WASM); dokumen tidak diunggah. Model diunduh malas saat varian
+   dipilih lalu disimpan di Cache API. Urutan proses: hasil crop yang
+   sudah diluruskan -> AI -> filter, jadi canvas AI belum difilter dan
+   menjadi sumber preview/ekspor/PDF/cetak lewat renderScan. Gambar
+   asli tetap utuh di page.src; hasil AI hanya berlaku untuk potongan
+   (sudut+rotasi) yang sama persis, mengubah crop menonaktifkannya. */
+var AI_MODELS={
+  realworld:{label:'RealWorld',sizeText:'±53 MB',bytes:52772645,
+    url:'https://huggingface.co/Xenova/swin2SR-realworld-sr-x4-64-bsrgan-psnr/resolve/main/onnx/model.onnx',
+    desc:'Untuk dokumen hasil foto HP yang buram, noise, atau terkompresi. Unduhan pertama ±53 MB, lalu tersimpan di cache browser.'},
+  classical:{label:'Classical',sizeText:'±55 MB',bytes:55020184,
+    url:'https://huggingface.co/Xenova/swin2SR-classical-sr-x4-64/resolve/main/onnx/model.onnx',
+    desc:'Untuk sumber yang sudah bersih dan tajam, misalnya hasil scan atau screenshot. Unduhan pertama ±55 MB, lalu tersimpan di cache browser.'}
+};
+var ORT_DIST='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
+var AI_TILE=192,AI_OVERLAP=32,AI_SCALE=4; /* tile kelipatan window 8 */
+var AI_INPUT_LONG=1152,AI_INPUT_PX=900000; /* batas input model */
+var AI_STORE_LONG=3508,AI_STORE_PX=12500000; /* batas canvas hasil */
+var aiStore={},aiSeq=0,aiVariant='realworld',aiRunning=false,aiCtl=null;
+var aiForceKey=null,aiModelCache=null,aiSessionCache=null,ortPromise=null,webgpuPromise=null;
+
+function cropDims(page){
+  var rot=page.rotation%180!==0;
+  var rw=rot?page.src.height:page.src.width, rh=rot?page.src.width:page.src.height;
+  var q=page.corners.map(function(p){return{x:p.x*rw,y:p.y*rh}});
+  return{w:Math.max(1,Math.round((dist(q[0],q[1])+dist(q[3],q[2]))/2)),
+         h:Math.max(1,Math.round((dist(q[0],q[3])+dist(q[1],q[2]))/2))};
+}
+function aiKeyOf(page){
+  return page.rotation+'|'+page.corners.map(function(p){
+    return p.x.toFixed(4)+','+p.y.toFixed(4)}).join(';');
+}
+function aiActive(page){return !!(page&&page.ai&&page.ai.key===aiKeyOf(page))}
+function aiTargetLong(){
+  if(paper==='crop'||!PAPERS[paper])return Math.round(11.7*300);
+  return Math.round(Math.max(PAPERS[paper].w,PAPERS[paper].h)/25.4*300);
+}
+function aiSufficient(page){
+  var d=cropDims(page);
+  return Math.max(d.w,d.h)>=aiTargetLong()*0.9;
+}
+function aiForceKeyOf(page){return page.id+':'+aiVariant+':'+aiKeyOf(page)}
+function pruneAiStore(){
+  var keep={};
+  pages.forEach(function(p){
+    if(p.ai)keep[p.ai.id]=1;
+    p.undo.concat(p.redo).forEach(function(s){
+      try{var id=JSON.parse(s).aiId;if(id)keep[id]=1}catch(e){}
+    });
+  });
+  Object.keys(aiStore).forEach(function(id){if(!keep[id])delete aiStore[id]});
+}
+function syncAiControls(page){
+  document.querySelectorAll('#aiSeg button').forEach(function(b){
+    b.classList.toggle('on',b.dataset.v===aiVariant)});
+  $('#aiDesc').textContent=AI_MODELS[aiVariant].desc;
+  var runBtn=$('#aiRunBtn'),allBtn=$('#aiAllBtn');
+  if(!page){
+    $('#aiResNote').textContent='';
+    runBtn.disabled=allBtn.disabled=true;
+    $('#aiCompareBtn').disabled=$('#aiRevertBtn').disabled=true;
+    $('#compareBtn').textContent='Tahan: asli';
+    return;
+  }
+  var d=cropDims(page),active=aiActive(page),sufficient=aiSufficient(page);
+  var note='Potongan saat ini '+d.w+'×'+d.h+' px · target 300 DPI sisi panjang ±'+aiTargetLong()+' px.';
+  if(active)note+=' Hasil AI '+AI_MODELS[page.ai.variant].label+' aktif untuk potongan ini.';
+  else if(page.ai)note+=' Hasil AI tidak berlaku karena potongan berubah; proses ulang atau urungkan perubahan crop.';
+  else if(sufficient)note+=' Resolusi sumber sudah cukup untuk target, AI biasanya tidak perlu.';
+  $('#aiResNote').textContent=note;
+  runBtn.disabled=false;allBtn.disabled=false;
+  runBtn.textContent=(active&&page.ai.variant===aiVariant)?'Proses ulang halaman ini'
+    :(sufficient&&!active&&aiForceKey!==aiForceKeyOf(page))?'Tetap perjelas AI':'Perjelas halaman ini';
+  allBtn.textContent=pages.length>1?'Perjelas semua halaman ('+pages.length+')':'Perjelas semua halaman';
+  $('#aiCompareBtn').disabled=!active;
+  $('#aiRevertBtn').disabled=!page.ai;
+  $('#compareBtn').textContent=active?'Tahan: sebelum AI':'Tahan: asli';
+}
+function detectWebGPU(){
+  if(webgpuPromise)return webgpuPromise;
+  webgpuPromise=(async function(){
+    var ok=false;
+    try{
+      if(navigator.gpu&&navigator.gpu.requestAdapter)
+        ok=!!await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
+    }catch(e){ok=false}
+    var el=$('#aiEpNote');
+    if(el)el.textContent=ok
+      ?'WebGPU tersedia — proses memakai GPU perangkat ini.'
+      :'WebGPU tidak tersedia — proses memakai CPU (WASM) dan bisa sangat lambat, terutama halaman penuh.';
+    return ok;
+  })();
+  return webgpuPromise;
+}
+function aiCancelledError(){var e=new Error('Proses AI dibatalkan.');e.aiCancelled=true;return e}
+function showAiProg(text,pct,running){
+  var wrap=$('#aiProg');
+  wrap.hidden=false;
+  $('#aiProgText').textContent=text;
+  $('#aiProgFill').style.width=(pct==null?0:clamp(pct,0,100))+'%';
+  var btn=$('#aiCancelBtn');
+  btn.textContent=running?'Batal':'Tutup';
+  btn.disabled=false;
+}
+function loadOrt(){
+  if(window.ort)return Promise.resolve(window.ort);
+  if(ortPromise)return ortPromise;
+  ortPromise=new Promise(function(resolve,reject){
+    var s=document.createElement('script');
+    s.src=ORT_DIST+'ort.all.min.js';
+    s.onload=function(){
+      if(!window.ort){reject(new Error('Runtime AI termuat tetapi tidak terinisialisasi.'));return}
+      try{
+        window.ort.env.wasm.wasmPaths=ORT_DIST;
+        window.ort.env.wasm.numThreads=window.crossOriginIsolated
+          ?Math.min(4,navigator.hardwareConcurrency||2):1;
+      }catch(e){/* abaikan, pakai bawaan */}
+      resolve(window.ort);
+    };
+    s.onerror=function(){ortPromise=null;
+      reject(new Error('Gagal mengunduh runtime AI (ONNX Runtime Web) dari CDN. Periksa koneksi internet.'))};
+    document.head.appendChild(s);
+  });
+  return ortPromise;
+}
+async function fetchModel(variant,ctl,onPhase){
+  var model=AI_MODELS[variant];
+  if(aiModelCache&&aiModelCache.variant===variant)return aiModelCache.buffer;
+  var cache=null;
+  try{if(window.caches)cache=await caches.open('wikajaya-swin2sr-v1')}catch(e){cache=null}
+  if(cache){
+    try{
+      var hit=await cache.match(model.url);
+      if(hit){
+        onPhase('Memuat model '+model.label+' dari cache browser…',100);
+        var cached=await hit.arrayBuffer();
+        aiModelCache={variant:variant,buffer:cached};
+        return cached;
+      }
+    }catch(e){/* cache rusak: unduh ulang */}
+  }
+  onPhase('Mengunduh model '+model.label+' ('+model.sizeText+')…',0);
+  var resp;
+  try{
+    resp=await fetch(model.url,{signal:ctl.abort.signal});
+  }catch(e){
+    if(ctl.cancelled)throw aiCancelledError();
+    throw new Error('Gagal mengunduh model '+model.label+': '+(e.message||e)+'. Periksa koneksi internet.');
+  }
+  if(!resp.ok)throw new Error('Gagal mengunduh model '+model.label+': server menjawab HTTP '+resp.status+'.');
+  var total=parseInt(resp.headers.get('content-length')||'0',10)||model.bytes;
+  var buffer;
+  if(resp.body&&resp.body.getReader){
+    var reader=resp.body.getReader(),chunks=[],loaded=0;
+    try{
+      for(;;){
+        var part=await reader.read();
+        if(part.done)break;
+        chunks.push(part.value);loaded+=part.value.length;
+        onPhase('Mengunduh model '+model.label+': '+(loaded/1048576).toFixed(1)
+          +' dari '+(total/1048576).toFixed(1)+' MB…',loaded/total*100);
+      }
+    }catch(e){
+      if(ctl.cancelled)throw aiCancelledError();
+      throw new Error('Unduhan model '+model.label+' terputus: '+(e.message||e));
+    }
+    var all=new Uint8Array(loaded),off=0;
+    chunks.forEach(function(c){all.set(c,off);off+=c.length});
+    buffer=all.buffer;
+  }else{
+    buffer=await resp.arrayBuffer();
+  }
+  if(cache){
+    try{await cache.put(model.url,new Response(buffer.slice(0),
+      {headers:{'Content-Type':'application/octet-stream'}}))}catch(e){/* kuota cache: abaikan */}
+  }
+  aiModelCache={variant:variant,buffer:buffer};
+  return buffer;
+}
+function releaseAiSession(){
+  if(aiSessionCache&&aiSessionCache.session&&aiSessionCache.session.release){
+    try{aiSessionCache.session.release()}catch(e){}
+  }
+  aiSessionCache=null;
+}
+async function getAiSession(variant,ep,ctl,onPhase){
+  if(aiSessionCache&&aiSessionCache.variant===variant&&aiSessionCache.ep===ep)
+    return aiSessionCache.session;
+  releaseAiSession();
+  var ort=await loadOrt();
+  var buffer=await fetchModel(variant,ctl,onPhase);
+  if(ctl.cancelled)throw aiCancelledError();
+  onPhase('Menyiapkan model '+AI_MODELS[variant].label+' di '
+    +(ep==='webgpu'?'WebGPU':'CPU (WASM)')+'…',100);
+  var session;
+  try{
+    session=await ort.InferenceSession.create(buffer.slice(0),{
+      executionProviders:ep==='webgpu'?['webgpu','wasm']:['wasm'],
+      graphOptimizationLevel:'all'});
+  }catch(e){
+    if(ctl.cancelled)throw aiCancelledError();
+    throw new Error('Gagal membuat sesi '+(ep==='webgpu'?'WebGPU':'WASM')
+      +' untuk model '+AI_MODELS[variant].label+': '+(e.message||e));
+  }
+  aiSessionCache={variant:variant,ep:ep,session:session};
+  return session;
+}
+function aiTilePositions(len){
+  if(len<=AI_TILE)return[0];
+  var stride=AI_TILE-AI_OVERLAP,ps=[],p;
+  for(p=0;p+AI_TILE<len;p+=stride)ps.push(p);
+  if(ps[ps.length-1]!==len-AI_TILE)ps.push(len-AI_TILE);
+  return ps;
+}
+function aiInputLong(page){
+  var d=cropDims(page),lng=Math.max(d.w,d.h),sht=Math.max(1,Math.min(d.w,d.h));
+  return Math.max(64,Math.min(lng,AI_INPUT_LONG,
+    Math.floor(Math.sqrt(AI_INPUT_PX*lng/sht))));
+}
+function aiTileCount(page){
+  var d=cropDims(page),s=aiInputLong(page)/Math.max(d.w,d.h);
+  return aiTilePositions(Math.round(d.w*s)).length
+        *aiTilePositions(Math.round(d.h*s)).length;
+}
+function aiFeather(left,right){
+  var n=AI_TILE*AI_SCALE,w=new Float32Array(n),i,t;
+  for(i=0;i<n;i++){
+    var v=1;
+    if(left>0){t=clamp(i/left,0,1);v*=t*t*(3-2*t)}
+    if(right>0){t=clamp((n-1-i)/right,0,1);v*=t*t*(3-2*t)}
+    w[i]=v;
+  }
+  return w;
+}
+/* satu halaman: warp tanpa filter -> tile Swin2SR x4 dengan overlap
+   dan blending smoothstep -> canvas hasil (dibatasi untuk disimpan).
+   Akumulasi per pita baris agar memori tidak meledak di halaman A4. */
+async function processPageAI(page,variant,session,ep,ctl,onTile){
+  var ort=window.ort;
+  var input=renderScan(page,aiInputLong(page),true,{noAI:true});
+  var iw=input.width,ih=input.height;
+  if(iw<16||ih<16)throw new Error('Potongan terlalu kecil untuk diproses AI ('+iw+'×'+ih+' px).');
+  var src=ctx2d(input).getImageData(0,0,iw,ih).data;
+  var xs=aiTilePositions(iw),ys=aiTilePositions(ih);
+  var total=xs.length*ys.length,done=0;
+  var outW=iw*AI_SCALE,outH=ih*AI_SCALE,TO=AI_TILE*AI_SCALE;
+  var outCanvas=mkCanvas(outW,outH),octx=ctx2d(outCanvas);
+  var acc=new Float32Array(outW*TO*3),wacc=new Float32Array(outW*TO);
+  var bandTop=0;
+  function finalizeRows(count){
+    if(count<=0)return;
+    var img=octx.createImageData(outW,count),od=img.data;
+    for(var i=0,n=outW*count;i<n;i++){
+      var w=wacc[i]>0.000001?wacc[i]:1,o=i*4,a=i*3;
+      od[o]=clamp(acc[a]/w,0,1)*255;
+      od[o+1]=clamp(acc[a+1]/w,0,1)*255;
+      od[o+2]=clamp(acc[a+2]/w,0,1)*255;
+      od[o+3]=255;
+    }
+    octx.putImageData(img,0,bandTop);
+    acc.copyWithin(0,count*outW*3);acc.fill(0,(TO-count)*outW*3);
+    wacc.copyWithin(0,count*outW);wacc.fill(0,(TO-count)*outW);
+    bandTop+=count;
+  }
+  var tensor=new Float32Array(3*AI_TILE*AI_TILE);
+  var inName=session.inputNames[0],outName=session.outputNames[0];
+  for(var yi=0;yi<ys.length;yi++){
+    for(var xi=0;xi<xs.length;xi++){
+      if(ctl.cancelled)throw aiCancelledError();
+      var tx=xs[xi],ty=ys[yi],x,y;
+      for(y=0;y<AI_TILE;y++){
+        var sy=clamp(ty+y,0,ih-1);
+        for(x=0;x<AI_TILE;x++){
+          var sx=clamp(tx+x,0,iw-1),si=(sy*iw+sx)*4,ti=y*AI_TILE+x;
+          tensor[ti]=src[si]/255;
+          tensor[AI_TILE*AI_TILE+ti]=src[si+1]/255;
+          tensor[2*AI_TILE*AI_TILE+ti]=src[si+2]/255;
+        }
+      }
+      var feeds={};
+      feeds[inName]=new ort.Tensor('float32',tensor,[1,3,AI_TILE,AI_TILE]);
+      var results;
+      try{
+        results=await session.run(feeds);
+      }catch(e){
+        if(ctl.cancelled)throw aiCancelledError();
+        throw new Error('Inferensi Swin2SR gagal di tile '+(done+1)+' dari '+total
+          +' ('+(ep==='webgpu'?'WebGPU':'WASM')+'): '+(e.message||e));
+      }
+      var out=results[outName];
+      if(!out||!out.dims||out.dims[2]!==TO||out.dims[3]!==TO)
+        throw new Error('Output model tidak sesuai (diharapkan tile '+TO+'×'+TO+' px).');
+      var od2=out.data,plane=TO*TO;
+      var wx=aiFeather(xi>0?(xs[xi-1]+AI_TILE-tx)*AI_SCALE:0,
+                       xi<xs.length-1?(tx+AI_TILE-xs[xi+1])*AI_SCALE:0);
+      var wy=aiFeather(yi>0?(ys[yi-1]+AI_TILE-ty)*AI_SCALE:0,
+                       yi<ys.length-1?(ty+AI_TILE-ys[yi+1])*AI_SCALE:0);
+      var gx0=tx*AI_SCALE,gy0=ty*AI_SCALE-bandTop;
+      var ww=Math.min(TO,outW-gx0),hh=Math.min(TO,outH-ty*AI_SCALE);
+      for(y=0;y<hh;y++){
+        var rowW=wy[y],accRow=(gy0+y)*outW,srcRow=y*TO;
+        for(x=0;x<ww;x++){
+          var wgt=rowW*wx[x];
+          if(wgt<=0)continue;
+          var ai3=(accRow+gx0+x)*3,oi=srcRow+x;
+          acc[ai3]+=od2[oi]*wgt;
+          acc[ai3+1]+=od2[plane+oi]*wgt;
+          acc[ai3+2]+=od2[2*plane+oi]*wgt;
+          wacc[accRow+gx0+x]+=wgt;
+        }
+      }
+      done++;onTile(done,total);
+      await nextFrame();
+    }
+    finalizeRows((yi+1<ys.length?ys[yi+1]*AI_SCALE:outH)-bandTop);
+  }
+  /* sesuaikan ke target simpan (sekitar 300 DPI kertas), bukan x4 mentah */
+  var s=Math.min(1,AI_STORE_LONG/Math.max(outW,outH),
+    Math.sqrt(AI_STORE_PX/(outW*outH)));
+  var stored=outCanvas;
+  if(s<0.999){
+    stored=mkCanvas(outW*s,outH*s);
+    var scx=ctx2d(stored);
+    scx.imageSmoothingEnabled=true;scx.imageSmoothingQuality='high';
+    scx.drawImage(outCanvas,0,0,stored.width,stored.height);
+  }
+  return{canvas:stored,inW:iw,inH:ih};
+}
+async function runAI(list,single){
+  if(aiRunning||!list.length)return;
+  var variant=aiVariant,model=AI_MODELS[variant];
+  if(single){
+    var page0=list[0];
+    if(aiSufficient(page0)&&!aiActive(page0)&&aiForceKey!==aiForceKeyOf(page0)){
+      aiForceKey=aiForceKeyOf(page0);
+      syncControls();
+      setStatus('Resolusi sumber sudah cukup untuk target 300 DPI. Tekan "Perjelas halaman ini" sekali lagi bila tetap ingin memproses.');
+      return;
+    }
+  }
+  var todo=[],skippedDone=0,skippedSufficient=0;
+  list.forEach(function(page){
+    if(!single&&aiActive(page)&&page.ai.variant===variant){skippedDone++;return}
+    if(!single&&aiSufficient(page)&&!aiActive(page)){skippedSufficient++;return}
+    todo.push(page);
+  });
+  if(!todo.length){
+    setStatus('Tidak ada halaman yang perlu diproses: '
+      +(skippedDone?skippedDone+' sudah memakai AI '+model.label+'. ':'')
+      +(skippedSufficient?skippedSufficient+' resolusinya sudah cukup.':''));
+    return;
+  }
+  aiRunning=true;
+  var ctl={cancelled:false,abort:(window.AbortController?new AbortController():{signal:undefined,abort:function(){}})};
+  aiCtl=ctl;
+  showAiProg('Menyiapkan Perjelas Teks AI ('+model.label+')…',0,true);
+  syncControls();
+  $('#aiProg').scrollIntoView({block:'nearest'});
+  var totalTiles=todo.reduce(function(n,p){return n+aiTileCount(p)},0);
+  var tilesBase=0,donePages=0,ep='wasm';
+  function phase(text,pct){showAiProg(text,pct,true)}
+  try{
+    phase('Mengunduh runtime AI (ONNX Runtime Web)…',0);
+    await loadOrt();
+    if(ctl.cancelled)throw aiCancelledError();
+    ep=(await detectWebGPU())?'webgpu':'wasm';
+    if(ep==='wasm')
+      phase('WebGPU tidak tersedia, memakai CPU (WASM). Proses bisa sangat lambat; tombol Batal tetap bisa dipakai.',0);
+    for(var i=0;i<todo.length;i++){
+      var page=todo[i],pageTiles=aiTileCount(page);
+      var epTry=ep,retried=false,result=null;
+      for(;;){
+        try{
+          var session=await getAiSession(variant,epTry,ctl,phase);
+          result=await processPageAI(page,variant,session,epTry,ctl,function(d,t){
+            phase('Halaman '+(i+1)+' dari '+todo.length+' · tile '+d+' dari '+t
+              +' · '+(epTry==='webgpu'?'WebGPU':'CPU (WASM)'),
+              (tilesBase+d)/Math.max(1,totalTiles)*100);
+          });
+          break;
+        }catch(e){
+          if(e.aiCancelled||ctl.cancelled)throw aiCancelledError();
+          if(epTry==='webgpu'&&!retried){
+            retried=true;epTry='wasm';ep='wasm';
+            releaseAiSession();
+            phase('WebGPU gagal ('+(e.message||e)+'). Mencoba CPU (WASM), proses bisa sangat lambat…',0);
+            continue;
+          }
+          throw e;
+        }
+      }
+      tilesBase+=pageTiles;
+      pushHistory(page);
+      var aiObj={id:++aiSeq,variant:variant,key:aiKeyOf(page),
+        canvas:result.canvas,inW:result.inW,inH:result.inH};
+      aiStore[aiObj.id]=aiObj;
+      page.ai=aiObj;
+      donePages++;
+      if(donePages===1)view='result';
+      refreshAll();
+    }
+    var summary='Perjelas Teks AI '+model.label+' selesai: '+donePages+' halaman diproses'
+      +(skippedDone?', '+skippedDone+' dilewati (sudah AI)':'')
+      +(skippedSufficient?', '+skippedSufficient+' dilewati (resolusi sudah cukup)':'')
+      +'. Periksa teks kecil sebelum ekspor.';
+    showAiProg(summary,100,false);
+    setStatus(summary);
+  }catch(e){
+    var msg;
+    if(e.aiCancelled||ctl.cancelled){
+      msg='Proses AI dibatalkan. '+donePages+' halaman selesai; halaman yang sedang diproses tidak diubah.';
+      showAiProg(msg,null,false);
+      setStatus(msg);
+    }else{
+      msg=(e.message||String(e))+' '
+        +(donePages?donePages+' halaman sebelumnya sudah selesai; halaman yang gagal tidak diubah.'
+                   :'Halaman tidak diubah.');
+      showAiProg(msg,null,false);
+      setStatus(msg,true);
+    }
+  }finally{
+    aiRunning=false;aiCtl=null;
+    refreshAll();
+  }
+}
+document.querySelectorAll('#aiSeg button').forEach(function(b){
+  b.addEventListener('click',function(){
+    if(aiVariant===b.dataset.v)return;
+    aiVariant=b.dataset.v;aiForceKey=null;
+    syncControls();
+  });
+});
+$('#aiRunBtn').addEventListener('click',function(){
+  var page=cur();if(page)runAI([page],true);
+});
+$('#aiAllBtn').addEventListener('click',function(){runAI(pages.slice(),false)});
+$('#aiRevertBtn').addEventListener('click',function(){
+  var page=cur();if(!page||!page.ai)return;
+  pushHistory(page);
+  page.ai=null;
+  pruneAiStore();
+  refreshAll();
+  setStatus('Kembali ke gambar asli (sebelum AI).');
+});
+var aiCompareBtn=$('#aiCompareBtn');
+aiCompareBtn.addEventListener('pointerdown',function(e){e.preventDefault();setCompare(true)});
+['pointerup','pointerleave','pointercancel'].forEach(function(ev){
+  aiCompareBtn.addEventListener(ev,function(){setCompare(false)});
+});
+$('#aiCancelBtn').addEventListener('click',function(){
+  if(aiRunning&&aiCtl){
+    aiCtl.cancelled=true;
+    try{aiCtl.abort.abort()}catch(e){}
+    $('#aiProgText').textContent='Membatalkan… menunggu langkah saat ini selesai.';
+    this.disabled=true;
+  }else{
+    $('#aiProg').hidden=true;
+  }
+});
+detectWebGPU();
+
 /* ================= kamera ================= */
 var camStream=null;
 function openCamera(){
+  if(aiRunning){setStatus('Tunggu proses AI selesai atau batalkan dulu.',true);return}
   var modal=$('#camModal'),msg=$('#camMsg'),video=$('#camVideo');
   modal.classList.add('show');msg.style.display='none';
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
@@ -1553,13 +2073,15 @@ $('#dupBtn').addEventListener('click',function(){
   var page=cur();if(!page)return;
   var copy={id:++pageSeq,name:page.name+' (salinan)',src:page.src,rotation:page.rotation,
     corners:page.corners.map(function(p){return{x:p.x,y:p.y}}),mode:page.mode,
-    filter:page.filter,adj:Object.assign({},page.adj),undo:[],redo:[],detected:page.detected};
+    filter:page.filter,adj:Object.assign({},page.adj),undo:[],redo:[],detected:page.detected,
+    ai:page.ai};
   pages.splice(sel+1,0,copy);sel++;
   refreshAll();setStatus('Halaman diduplikat.');
 });
 $('#delBtn').addEventListener('click',function(){
   if(!cur())return;
   pages.splice(sel,1);
+  pruneAiStore();
   if(sel>=pages.length)sel=pages.length-1;
   refreshAll();
   setStatus(pages.length?'Halaman dihapus. Sisa '+pages.length+' halaman.':'Semua halaman dihapus.');
@@ -1664,6 +2186,15 @@ window.__scanner={
   select:function(i){selectPage(i)},
   setView:function(v){view=v;refreshAll()},
   compose:function(i,dpi){return composePage(pages[i],dpi||300,false)},
+  aiRun:function(all,variant){
+    if(variant&&AI_MODELS[variant])aiVariant=variant;
+    return runAI(all?pages.slice():(cur()?[cur()]:[]),!all);
+  },
+  aiActive:function(i){return aiActive(pages[i])},
+  aiInfo:function(i){var p=pages[i];return p&&p.ai?{variant:p.ai.variant,
+    active:aiActive(p),w:p.ai.canvas.width,h:p.ai.canvas.height,
+    inW:p.ai.inW,inH:p.ai.inH}:null},
+  aiRunning:function(){return aiRunning},
   warpQuad:warpQuad,
   exportPdf:exportPdf,
   buildPdf:buildPdf
