@@ -182,7 +182,9 @@ fieldset:disabled{opacity:.45}
    batal tetap aktif saat kontrol lain dikunci selama proses */
 #aiProg{padding:12px 14px 13px;border-bottom:1px solid var(--rule);background:var(--paper2)}
 #aiProg[hidden]{display:none}
-#aiProgText{font-size:12.5px;line-height:1.5}
+#aiProgText{font-size:12.5px;line-height:1.5;white-space:pre-line}
+#aiConfirm{display:flex;flex-wrap:wrap;gap:8px}
+#aiConfirm[hidden]{display:none}
 .aiBar{height:8px;border:1px solid var(--rule);background:var(--paper);margin:9px 0 2px}
 #aiProgFill{height:100%;width:0;background:var(--accent);transition:width .2s ease}
 #aiProg .btn{margin-top:9px;min-height:38px;padding:6px 16px}
@@ -312,13 +314,20 @@ fieldset:disabled{opacity:.45}
     </section>
     <section>
       <h2>Perjelas Teks AI</h2>
-      <div class="seg full" id="aiSeg" aria-label="Varian model Swin2SR">
+      <div class="seg full" id="aiModeSeg" aria-label="Mode kecepatan AI">
+        <button data-m="cepat">Cepat</button>
+        <button data-m="seimbang" class="on">Seimbang</button>
+        <button data-m="maksimal">Maksimal</button>
+      </div>
+      <div class="seg full" id="aiSeg" aria-label="Varian model Swin2SR" style="margin-top:8px">
         <button data-v="realworld" class="on">RealWorld</button>
         <button data-v="classical">Classical</button>
       </div>
       <p class="note" id="aiDesc"></p>
       <p class="note" id="aiEpNote">Memeriksa WebGPU&hellip;</p>
       <p class="note" id="aiResNote"></p>
+      <p class="note" id="aiEstNote"></p>
+      <p class="note" id="aiDiag"></p>
       <button class="btn primary big" id="aiRunBtn">Perjelas halaman ini</button>
       <button class="btn big" id="aiAllBtn">Perjelas semua halaman</button>
       <div class="half">
@@ -352,6 +361,11 @@ fieldset:disabled{opacity:.45}
     <div id="aiProg" hidden>
       <div id="aiProgText" role="status">Menyiapkan AI&hellip;</div>
       <div class="aiBar" aria-hidden="true"><div id="aiProgFill"></div></div>
+      <div id="aiConfirm" hidden>
+        <button class="btn primary" id="aiConfirmGo">Tetap lanjut</button>
+        <button class="btn" id="aiConfirmFast">Pakai mode Cepat</button>
+        <button class="btn" id="aiConfirmNo">Batal</button>
+      </div>
       <button class="btn" id="aiCancelBtn">Batal</button>
     </div>
   </aside>
@@ -407,9 +421,27 @@ fieldset:disabled{opacity:.45}
      rAF tidak pernah jalan di tab latar, timer di-throttle browser. -->
 <script type="text/js-worker" id="aiWorkerSrc">
 'use strict';
-var TILE=192,OVERLAP=32,SCALE=4,STORE_LONG=3508,STORE_PX=12500000;
-var ortReady=false,modelCache=null,sessionCache=null,currentJob=null;
+/* Optimasi kecepatan (laporan Dihyan: WebGPU 5-10 mnt/gambar, CPU/GPU
+   tidak jenuh, browser lag = overhead sinkronisasi per tile, bukan GPU
+   kurang kuat; graph Swin2SR punya ribuan node shape/partition yang
+   dieksekusi ulang tiap session.run):
+   - tile besar 320 + batch 2 di WebGPU (tile 192x35 run -> ~9 tile/5 run
+     untuk mode Seimbang), overlap 24, fallback bertahap 320x1 -> 256 ->
+     192 -> WASM q8 -> WASM fp32, semua penurunan diumumkan alasannya.
+   - presisi per backend: WebGPU fp32 (file fp16 resmi Xenova gagal jalan
+     di ORT CPU/WASM karena metadata shape output salah, jadi tidak
+     dipakai), WASM q8 (terverifikasi: PSNR 42,3 dB vs fp32 pada dokumen
+     teks sintetis, huruf utuh; unduhan 21 MB vs 53 MB).
+   - seluruh kerja piksel (tensor, blending) di worker ini; progress
+     membawa diagnostik per tahap (persiapan/inferensi+readback/blending).
+   - sesi + model di-cache per file/backend dan dipakai ulang antar
+     halaman dan antar pekerjaan selama worker hidup. */
+var OVERLAP=24,STORE_LONG=3508,STORE_PX=12500000;
+var ortReady=false,modelCache={},sessionCache={},currentJob=null;
+var LUT=new Float32Array(256);
+for(var li=0;li<256;li++)LUT[li]=li/255;
 function clamp(v,a,b){return v<a?a:v>b?b:v}
+function nowMs(){return (typeof performance!=='undefined'&&performance.now)?performance.now():Date.now()}
 function cancelledError(){var e=new Error('Proses AI dibatalkan.');e.aiCancelled=true;return e}
 function post(m,transfer){self.postMessage(m,transfer||[])}
 function progress(job,kind,text,pct,extra){
@@ -417,15 +449,26 @@ function progress(job,kind,text,pct,extra){
   if(extra)for(var k in extra)m[k]=extra[k];
   post(m);
 }
-function tilePositions(len){
-  if(len<=TILE)return[0];
-  var stride=TILE-OVERLAP,ps=[],p;
-  for(p=0;p+TILE<len;p+=stride)ps.push(p);
-  if(ps[ps.length-1]!==len-TILE)ps.push(len-TILE);
+function simdSupported(){
+  try{
+    return typeof WebAssembly!=='undefined'&&WebAssembly.validate(new Uint8Array([
+      0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]));
+  }catch(e){return false}
+}
+function threadInfo(){
+  var coi=!!self.crossOriginIsolated;
+  var hc=(self.navigator&&navigator.hardwareConcurrency)||2;
+  return{coi:coi,threads:coi?Math.min(8,hc):1,simd:simdSupported()};
+}
+function tilePositions(len,tile){
+  if(len<=tile)return[0];
+  var stride=tile-OVERLAP,ps=[],p;
+  for(p=0;p+tile<len;p+=stride)ps.push(p);
+  if(ps[ps.length-1]!==len-tile)ps.push(len-tile);
   return ps;
 }
-function feather(left,right){
-  var n=TILE*SCALE,w=new Float32Array(n),i,t;
+function feather(left,right,n){
+  var w=new Float32Array(n),i,t;
   for(i=0;i<n;i++){
     var v=1;
     if(left>0){t=clamp(i/left,0,1);v*=t*t*(3-2*t)}
@@ -442,43 +485,56 @@ function loadOrt(job){
   if(!self.ort)throw new Error('Runtime AI termuat di worker latar tetapi tidak terinisialisasi.');
   try{
     self.ort.env.wasm.wasmPaths=job.ortDist;
-    self.ort.env.wasm.numThreads=self.crossOriginIsolated
-      ?Math.min(4,(self.navigator&&navigator.hardwareConcurrency)||2):1;
+    self.ort.env.wasm.numThreads=job.threads.threads;
+    self.ort.env.wasm.simd=true;
   }catch(e){/* abaikan, pakai bawaan */}
   ortReady=true;
 }
-async function detectWebGPU(){
+async function detectBackend(){
+  var info={webgpu:false,shaderF16:false,adapter:'',maxStorage:0,reason:''};
   try{
-    return !!(navigator.gpu&&navigator.gpu.requestAdapter
-      &&await navigator.gpu.requestAdapter({powerPreference:'high-performance'}));
-  }catch(e){return false}
+    if(!navigator.gpu||!navigator.gpu.requestAdapter){
+      info.reason='navigator.gpu tidak tersedia di worker';
+      return info;
+    }
+    var adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
+    if(!adapter){info.reason='requestAdapter(high-performance) mengembalikan null';return info}
+    info.webgpu=true;
+    try{info.shaderF16=!!(adapter.features&&adapter.features.has('shader-f16'))}catch(e){}
+    try{
+      var ai=adapter.info||{};
+      info.adapter=[ai.vendor,ai.architecture,ai.device].filter(Boolean).join(' ');
+    }catch(e){}
+    try{info.maxStorage=(adapter.limits&&adapter.limits.maxStorageBufferBindingSize)||0}catch(e){}
+  }catch(e){info.reason='requestAdapter gagal: '+(e.message||e)}
+  return info;
 }
-async function fetchModel(job){
-  var model=job.model;
+async function fetchModel(job,file){
   job.stage='download';
-  if(modelCache&&modelCache.variant===job.variant)return modelCache.buffer;
-  var cache=null;
+  if(modelCache[file.url])return modelCache[file.url];
+  var t0=nowMs(),cache=null;
   try{if(self.caches)cache=await caches.open('wikajaya-swin2sr-v1')}catch(e){cache=null}
   if(cache){
     try{
-      var hit=await cache.match(model.url);
+      var hit=await cache.match(file.url);
       if(hit){
-        progress(job,'phase','Memuat model '+model.label+' dari cache browser…',100);
+        progress(job,'phase','Memuat model '+file.label+' ('+file.precision+') dari cache browser…',100);
         var cached=await hit.arrayBuffer();
-        modelCache={variant:job.variant,buffer:cached};
+        modelCache[file.url]=cached;
+        job.stats.downloadMs+=nowMs()-t0;
         return cached;
       }
     }catch(e){/* cache rusak: unduh ulang */}
   }
-  progress(job,'phase','Mengunduh model '+model.label+' ('+model.sizeText+') di worker latar…',0);
+  progress(job,'phase','Mengunduh model '+file.label+' '+file.precision+' ('+file.sizeText+') di worker latar…',0);
   var resp;
-  try{resp=await fetch(model.url,{signal:job.abort.signal})}
+  try{resp=await fetch(file.url,{signal:job.abort.signal})}
   catch(e){
     if(job.cancelled)throw cancelledError();
-    throw new Error('Gagal mengunduh model '+model.label+' di worker latar: '+(e.message||e)+'. Periksa koneksi internet.');
+    throw new Error('Gagal mengunduh model '+file.label+' di worker latar: '+(e.message||e)+'. Periksa koneksi internet.');
   }
-  if(!resp.ok)throw new Error('Gagal mengunduh model '+model.label+': server menjawab HTTP '+resp.status+'.');
-  var total=parseInt(resp.headers.get('content-length')||'0',10)||model.bytes;
+  if(!resp.ok)throw new Error('Gagal mengunduh model '+file.label+': server menjawab HTTP '+resp.status+'.');
+  var total=parseInt(resp.headers.get('content-length')||'0',10)||file.bytes;
   var buffer;
   if(resp.body&&resp.body.getReader){
     var reader=resp.body.getReader(),chunks=[],loaded=0;
@@ -487,12 +543,12 @@ async function fetchModel(job){
         var part=await reader.read();
         if(part.done)break;
         chunks.push(part.value);loaded+=part.value.length;
-        progress(job,'phase','Mengunduh model '+model.label+': '+(loaded/1048576).toFixed(1)
+        progress(job,'phase','Mengunduh model '+file.label+' '+file.precision+': '+(loaded/1048576).toFixed(1)
           +' dari '+(total/1048576).toFixed(1)+' MB…',loaded/total*100);
       }
     }catch(e){
       if(job.cancelled)throw cancelledError();
-      throw new Error('Unduhan model '+model.label+' terputus: '+(e.message||e));
+      throw new Error('Unduhan model '+file.label+' terputus: '+(e.message||e));
     }
     var all=new Uint8Array(loaded),off=0;
     chunks.forEach(function(c){all.set(c,off);off+=c.length});
@@ -501,59 +557,60 @@ async function fetchModel(job){
     buffer=await resp.arrayBuffer();
   }
   if(cache){
-    try{await cache.put(model.url,new Response(buffer.slice(0),
+    try{await cache.put(file.url,new Response(buffer.slice(0),
       {headers:{'Content-Type':'application/octet-stream'}}))}catch(e){/* kuota cache: abaikan */}
   }
-  modelCache={variant:job.variant,buffer:buffer};
+  modelCache[file.url]=buffer;
+  job.stats.downloadMs+=nowMs()-t0;
   return buffer;
 }
-function releaseSession(){
-  if(sessionCache&&sessionCache.session&&sessionCache.session.release){
-    try{sessionCache.session.release()}catch(e){}
-  }
-  sessionCache=null;
-}
-async function getSession(job,ep){
-  if(sessionCache&&sessionCache.variant===job.variant&&sessionCache.ep===ep)
-    return sessionCache.session;
-  releaseSession();
+async function getSession(job,file,ep){
+  var key=file.url+'|'+ep;
+  if(sessionCache[key])return sessionCache[key];
+  if(job.sessionFails&&job.sessionFails[key])throw job.sessionFails[key];
   loadOrt(job);
-  var buffer=await fetchModel(job);
+  var buffer=await fetchModel(job,file);
   if(job.cancelled)throw cancelledError();
   job.stage='session';
-  progress(job,'phase','Menyiapkan model '+job.model.label+' di '
-    +(ep==='webgpu'?'WebGPU':'CPU (WASM)')+' (worker latar)…',100);
-  var session;
+  progress(job,'phase','Menyiapkan model '+file.label+' '+file.precision+' di '
+    +(ep==='webgpu'?'WebGPU':'CPU (WASM '+job.threads.threads+' thread)')+' (worker latar)…',100);
+  var t0=nowMs(),session;
   try{
     session=await self.ort.InferenceSession.create(buffer.slice(0),{
-      executionProviders:ep==='webgpu'?['webgpu','wasm']:['wasm'],
-      graphOptimizationLevel:'all'});
+      executionProviders:ep==='webgpu'?['webgpu']:['wasm'],
+      graphOptimizationLevel:'all',logSeverityLevel:3});
   }catch(e){
     if(job.cancelled)throw cancelledError();
-    throw new Error('Gagal membuat sesi '+(ep==='webgpu'?'WebGPU':'WASM')
-      +' di worker latar untuk model '+job.model.label+': '+(e.message||e));
+    var err=new Error('Gagal membuat sesi '+(ep==='webgpu'?'WebGPU':'WASM')
+      +' di worker latar untuk model '+file.label+' '+file.precision+': '+(e.message||e));
+    if(!job.sessionFails)job.sessionFails={};
+    job.sessionFails[key]=err;
+    throw err;
   }
-  sessionCache={variant:job.variant,ep:ep,session:session};
+  job.stats.sessionMs+=nowMs()-t0;
+  sessionCache[key]=session;
   return session;
 }
-/* satu halaman: tile Swin2SR x4 overlap + blending smoothstep, sama
-   seperti jalur halaman utama. Menunggu session.run saja yang memberi
-   giliran ke event loop worker (pesan batal tetap terbaca); tidak ada
-   rAF/timer, jadi tab latar tidak menghentikan loop ini. */
-async function processPage(job,page,session,ep,pageIndex){
+/* satu halaman dengan satu konfigurasi (backend/tile/batch). Batch hanya
+   di dalam satu baris tile agar akumulasi pita baris tetap sederhana.
+   Menunggu session.run saja yang memberi giliran ke event loop worker;
+   tidak ada rAF/timer, jadi tab latar tidak menghentikan loop ini. */
+async function processPage(job,page,session,cfg,pageIndex){
   job.stage='inference';
+  var TILE=cfg.tile,SCALE=job.scale,BATCH=cfg.batch;
   var iw=page.width,ih=page.height;
   if(iw<16||ih<16){
     var small=new Error('Potongan terlalu kecil untuk diproses AI ('+iw+'×'+ih+' px).');
     small.aiFatal=true;throw small;
   }
   var src=new Uint8ClampedArray(page.buffer);
-  var xs=tilePositions(iw),ys=tilePositions(ih);
-  var total=xs.length*ys.length,done=0;
-  var outW=iw*SCALE,outH=ih*SCALE,TO=TILE*SCALE;
+  var xs=tilePositions(iw,TILE),ys=tilePositions(ih,TILE);
+  var total=xs.length*ys.length,done=0,runs=0;
+  var outW=iw*SCALE,outH=ih*SCALE,TO=TILE*SCALE,plane=TO*TO,tilePx=TILE*TILE;
   var outData=new Uint8ClampedArray(outW*outH*4);
   var acc=new Float32Array(outW*TO*3),wacc=new Float32Array(outW*TO);
-  var bandTop=0;
+  var bandTop=0,pageT0=nowMs();
+  var prepMs=0,runMs=0,blendMs=0;
   function finalizeRows(count){
     if(count<=0)return;
     var base=bandTop*outW*4;
@@ -568,61 +625,100 @@ async function processPage(job,page,session,ep,pageIndex){
     wacc.copyWithin(0,count*outW);wacc.fill(0,(TO-count)*outW);
     bandTop+=count;
   }
-  var tensor=new Float32Array(3*TILE*TILE);
+  var tensor=new Float32Array(BATCH*3*tilePx);
   var inName=session.inputNames[0],outName=session.outputNames[0];
   for(var yi=0;yi<ys.length;yi++){
-    for(var xi=0;xi<xs.length;xi++){
+    var ty=ys[yi];
+    for(var xi0=0;xi0<xs.length;xi0+=BATCH){
       if(job.cancelled)throw cancelledError();
-      var tx=xs[xi],ty=ys[yi],x,y;
-      for(y=0;y<TILE;y++){
-        var sy=clamp(ty+y,0,ih-1);
-        for(x=0;x<TILE;x++){
-          var sx=clamp(tx+x,0,iw-1),si=(sy*iw+sx)*4,ti=y*TILE+x;
-          tensor[ti]=src[si]/255;
-          tensor[TILE*TILE+ti]=src[si+1]/255;
-          tensor[2*TILE*TILE+ti]=src[si+2]/255;
+      var bCount=Math.min(BATCH,xs.length-xi0),b,xi,x,y;
+      var tPrep=nowMs();
+      for(b=0;b<bCount;b++){
+        xi=xs[xi0+b];
+        var bOff=b*3*tilePx;
+        for(y=0;y<TILE;y++){
+          var sy=clamp(ty+y,0,ih-1),rowBase=sy*iw,tRow=y*TILE;
+          for(x=0;x<TILE;x++){
+            var sx=clamp(xi+x,0,iw-1),si=(rowBase+sx)*4,ti=tRow+x;
+            tensor[bOff+ti]=LUT[src[si]];
+            tensor[bOff+tilePx+ti]=LUT[src[si+1]];
+            tensor[bOff+2*tilePx+ti]=LUT[src[si+2]];
+          }
         }
       }
+      prepMs+=nowMs()-tPrep;
       var feeds={};
-      feeds[inName]=new self.ort.Tensor('float32',tensor,[1,3,TILE,TILE]);
-      var results;
+      feeds[inName]=new self.ort.Tensor('float32',
+        bCount===BATCH?tensor:tensor.slice(0,bCount*3*tilePx),[bCount,3,TILE,TILE]);
+      var results,tRun=nowMs();
       try{results=await session.run(feeds)}
       catch(e){
         if(job.cancelled)throw cancelledError();
         throw new Error('Inferensi Swin2SR gagal di tile '+(done+1)+' dari '+total
-          +' ('+(ep==='webgpu'?'WebGPU':'WASM')+', worker latar): '+(e.message||e));
+          +' ('+(cfg.ep==='webgpu'?'WebGPU':'WASM')+' '+cfg.precision+', tile '+TILE
+          +' batch '+bCount+', worker latar): '+(e.message||e));
       }
+      runMs+=nowMs()-tRun;runs++;
       var out=results[outName];
-      if(!out||!out.dims||out.dims[2]!==TO||out.dims[3]!==TO){
-        var bad=new Error('Output model tidak sesuai (diharapkan tile '+TO+'×'+TO+' px).');
-        bad.aiFatal=true;throw bad;
-      }
-      var od2=out.data,plane=TO*TO;
-      var wx=feather(xi>0?(xs[xi-1]+TILE-tx)*SCALE:0,
-                     xi<xs.length-1?(tx+TILE-xs[xi+1])*SCALE:0);
-      var wy=feather(yi>0?(ys[yi-1]+TILE-ty)*SCALE:0,
-                     yi<ys.length-1?(ty+TILE-ys[yi+1])*SCALE:0);
-      var gx0=tx*SCALE,gy0=ty*SCALE-bandTop;
-      var ww=Math.min(TO,outW-gx0),hh=Math.min(TO,outH-ty*SCALE);
-      for(y=0;y<hh;y++){
-        var rowW=wy[y],accRow=(gy0+y)*outW,srcRow=y*TO;
-        for(x=0;x<ww;x++){
-          var wgt=rowW*wx[x];
-          if(wgt<=0)continue;
-          var ai3=(accRow+gx0+x)*3,oi=srcRow+x;
-          acc[ai3]+=od2[oi]*wgt;
-          acc[ai3+1]+=od2[plane+oi]*wgt;
-          acc[ai3+2]+=od2[2*plane+oi]*wgt;
-          wacc[accRow+gx0+x]+=wgt;
+      if(!out||!out.dims||out.dims[0]!==bCount||out.dims[2]!==TO||out.dims[3]!==TO)
+        throw new Error('Output model tidak sesuai (diharapkan '+bCount+' tile '+TO+'×'+TO+' px, dapat '
+          +(out&&out.dims?out.dims.join('×'):'kosong')+').');
+      var od2=out.data;
+      if(!isFinite(od2[0])||!isFinite(od2[Math.floor(od2.length/2)])||!isFinite(od2[od2.length-1]))
+        throw new Error('Output model berisi nilai tidak valid (NaN/Infinity) pada konfigurasi ini.');
+      var tBlend=nowMs();
+      for(b=0;b<bCount;b++){
+        xi=xs[xi0+b];
+        var tx=xi,oOff=b*3*plane;
+        var left=xi0+b>0?(xs[xi0+b-1]+TILE-tx)*SCALE:0;
+        var right=xi0+b<xs.length-1?(tx+TILE-xs[xi0+b+1])*SCALE:0;
+        var top=yi>0?(ys[yi-1]+TILE-ty)*SCALE:0;
+        var bottom=yi<ys.length-1?(ty+TILE-ys[yi+1])*SCALE:0;
+        var wx=feather(left,right,TO),wy=feather(top,bottom,TO);
+        var gx0=tx*SCALE,gy0=ty*SCALE-bandTop;
+        var ww=Math.min(TO,outW-gx0),hh=Math.min(TO,outH-ty*SCALE);
+        /* daerah interior berbobot 1: jalur cepat tanpa perkalian feather */
+        var ix0=Math.min(ww,left),ix1=Math.max(ix0,ww-right);
+        var iy0=Math.min(hh,top),iy1=Math.max(iy0,hh-bottom);
+        for(y=0;y<hh;y++){
+          var rowW=wy[y],accRow=(gy0+y)*outW,srcRow=y*TO;
+          var interiorRow=(y>=iy0&&y<iy1);
+          for(x=0;x<ww;x++){
+            var ai3=(accRow+gx0+x)*3,oi=oOff+srcRow+x;
+            if(interiorRow&&x>=ix0&&x<ix1){
+              acc[ai3]+=od2[oi];
+              acc[ai3+1]+=od2[plane+oi];
+              acc[ai3+2]+=od2[2*plane+oi];
+              wacc[accRow+gx0+x]+=1;
+            }else{
+              var wgt=rowW*wx[x];
+              if(wgt<=0)continue;
+              acc[ai3]+=od2[oi]*wgt;
+              acc[ai3+1]+=od2[plane+oi]*wgt;
+              acc[ai3+2]+=od2[2*plane+oi]*wgt;
+              wacc[accRow+gx0+x]+=wgt;
+            }
+          }
         }
       }
-      done++;
-      progress(job,'tile','',null,{pageIndex:pageIndex,done:done,total:total,ep:ep});
+      blendMs+=nowMs()-tBlend;
+      done+=bCount;
+      var elapsed=nowMs()-pageT0;
+      progress(job,'tile','',null,{pageIndex:pageIndex,done:done,total:total,
+        ep:cfg.ep,precision:cfg.precision,tile:TILE,batch:BATCH,
+        avgMs:done?elapsed/done:0,etaMs:done?elapsed/done*(total-done):0,
+        prepMs:prepMs,runMs:runMs,blendMs:blendMs,
+        threads:job.threads.threads,coi:job.threads.coi});
     }
     finalizeRows((yi+1<ys.length?ys[yi+1]*SCALE:outH)-bandTop);
   }
+  job.stats.prepMs+=prepMs;job.stats.runMs+=runMs;job.stats.blendMs+=blendMs;
+  job.stats.tiles+=total;job.stats.runs+=runs;
   /* sesuaikan ke target simpan (sekitar 300 DPI kertas), bukan x4 mentah */
   var s=Math.min(1,STORE_LONG/Math.max(outW,outH),Math.sqrt(STORE_PX/(outW*outH)));
+  var diag={ep:cfg.ep,precision:cfg.precision,tile:TILE,batch:BATCH,tiles:total,runs:runs,
+    prepMs:Math.round(prepMs),runMs:Math.round(runMs),blendMs:Math.round(blendMs),
+    inW:iw,inH:ih};
   if(typeof OffscreenCanvas!=='undefined'&&typeof ImageData!=='undefined'){
     try{
       var full=new OffscreenCanvas(outW,outH);
@@ -631,50 +727,93 @@ async function processPage(job,page,session,ep,pageIndex){
       var stored=new OffscreenCanvas(tw,th),sctx=stored.getContext('2d');
       sctx.imageSmoothingEnabled=true;sctx.imageSmoothingQuality='high';
       sctx.drawImage(full,0,0,tw,th);
-      return{bitmap:stored.transferToImageBitmap(),inW:iw,inH:ih};
+      return{bitmap:stored.transferToImageBitmap(),diag:diag};
     }catch(e){/* OffscreenCanvas gagal: kirim buffer RGBA mentah */}
   }
-  return{buffer:outData.buffer,outW:outW,outH:outH,inW:iw,inH:ih};
+  return{buffer:outData.buffer,outW:outW,outH:outH,diag:diag};
+}
+function attemptsFor(job,backend){
+  var list=[];
+  if(backend.webgpu){
+    if(!(backend.maxStorage&&backend.maxStorage<134217728))
+      list.push({ep:'webgpu',precision:'fp32',tile:320,batch:2});
+    list.push({ep:'webgpu',precision:'fp32',tile:320,batch:1});
+    list.push({ep:'webgpu',precision:'fp32',tile:256,batch:1});
+    list.push({ep:'webgpu',precision:'fp32',tile:192,batch:1});
+  }
+  list.push({ep:'wasm',precision:'q8',tile:256,batch:1});
+  list.push({ep:'wasm',precision:'fp32',tile:192,batch:1});
+  return list;
+}
+function cfgText(cfg){
+  return (cfg.ep==='webgpu'?'WebGPU':'CPU (WASM)')+' '+cfg.precision
+    +', tile '+cfg.tile+', batch '+cfg.batch;
 }
 async function runJob(msg){
-  var job={id:msg.jobId,variant:msg.variant,model:msg.model,ortDist:msg.ortDist,
-    cancelled:false,stage:'runtime',
+  var job={id:msg.jobId,mode:msg.mode,scale:msg.scale,files:msg.files,
+    ortDist:msg.ortDist,cancelled:false,stage:'runtime',threads:threadInfo(),
+    stats:{downloadMs:0,sessionMs:0,prepMs:0,runMs:0,blendMs:0,tiles:0,runs:0},
+    fallbackNotes:[],
     abort:(typeof AbortController!=='undefined'?new AbortController()
       :{signal:undefined,abort:function(){}})};
   currentJob=job;
   try{
-    progress(job,'phase','Menyiapkan worker latar Perjelas Teks AI ('+job.model.label+')…',0);
+    progress(job,'phase','Menyiapkan worker latar Perjelas Teks AI (mode '+job.mode+')…',0);
     loadOrt(job);
     if(job.cancelled)throw cancelledError();
-    var ep=(await detectWebGPU())?'webgpu':'wasm';
-    if(ep==='wasm')
-      progress(job,'phase','WebGPU tidak tersedia di worker latar, memakai CPU (WASM). Proses bisa sangat lambat; tombol Batal tetap bisa dipakai.',0);
+    var backend=await detectBackend();
+    var attempts=attemptsFor(job,backend),attemptIdx=0,lastCfg=null;
+    var diagHead='Backend: '+(backend.webgpu
+        ?'WebGPU'+(backend.adapter?' ('+backend.adapter+')':'')
+          +', shader-f16 '+(backend.shaderF16?'ada':'tidak ada')
+          +' (model fp16 resmi tidak dipakai: file-nya gagal jalan di ONNX Runtime)'
+        :'CPU (WASM) — WebGPU tidak tersedia: '+backend.reason)
+      +' · WASM '+job.threads.threads+' thread, crossOriginIsolated='
+      +(job.threads.coi?'ya':'tidak')+', SIMD '+(job.threads.simd?'ya':'tidak')
+      +' · rencana awal: '+cfgText(attempts[0])+', overlap '+OVERLAP;
+    progress(job,'phase',diagHead,0);
+    if(!backend.webgpu)
+      progress(job,'phase','WebGPU tidak tersedia di worker latar ('+backend.reason
+        +'), memakai CPU (WASM '+job.threads.threads+' thread). Proses bisa sangat lambat; tombol Batal tetap bisa dipakai.',0);
     for(var i=0;i<msg.pages.length;i++){
-      var epTry=ep,retried=false,result=null;
-      for(;;){
+      var result=null,lastErr=null;
+      for(var a=attemptIdx;a<attempts.length;a++){
+        var cfg=attempts[a];
         try{
-          var session=await getSession(job,epTry);
-          result=await processPage(job,msg.pages[i],session,epTry,i);
+          var session=await getSession(job,job.files[cfg.precision],cfg.ep);
+          result=await processPage(job,msg.pages[i],session,cfg,i);
+          attemptIdx=a;lastCfg=cfg;
           break;
         }catch(e){
           if(e.aiCancelled||job.cancelled)throw cancelledError();
-          if(epTry==='webgpu'&&!retried&&!e.aiFatal){
-            retried=true;epTry='wasm';ep='wasm';
-            releaseSession();
-            progress(job,'phase','WebGPU di worker latar gagal ('+(e.message||e)
-              +'). Mencoba CPU (WASM) di worker latar, proses bisa sangat lambat…',0);
-            continue;
+          if(e.aiFatal)throw e;
+          lastErr=e;
+          if(a+1<attempts.length){
+            var note='Konfigurasi '+cfgText(cfg)+' gagal ('+(e.message||e)
+              +'). Turun ke '+cfgText(attempts[a+1])+' dan mengulang halaman ini.';
+            job.fallbackNotes.push(note);
+            progress(job,'phase',note,0);
           }
-          throw e;
         }
       }
-      var doneMsg={type:'page-done',jobId:job.id,pageIndex:i,ep:epTry,
-        inW:result.inW,inH:result.inH};
+      if(!result)throw lastErr||new Error('Semua konfigurasi AI gagal.');
+      var doneMsg={type:'page-done',jobId:job.id,pageIndex:i,diag:result.diag,
+        inW:result.diag.inW,inH:result.diag.inH};
       if(result.bitmap){doneMsg.bitmap=result.bitmap;post(doneMsg,[result.bitmap])}
       else{doneMsg.buffer=result.buffer;doneMsg.outW=result.outW;doneMsg.outH=result.outH;
         post(doneMsg,[result.buffer])}
     }
-    post({type:'done',jobId:job.id,ep:ep});
+    post({type:'done',jobId:job.id,ep:lastCfg?lastCfg.ep:'wasm',
+      diag:{ep:lastCfg?lastCfg.ep:'wasm',precision:lastCfg?lastCfg.precision:'',
+        tile:lastCfg?lastCfg.tile:0,batch:lastCfg?lastCfg.batch:1,
+        threads:job.threads.threads,coi:job.threads.coi,simd:job.threads.simd,
+        shaderF16:backend.shaderF16,adapter:backend.adapter,
+        downloadMs:Math.round(job.stats.downloadMs),
+        sessionMs:Math.round(job.stats.sessionMs),
+        prepMs:Math.round(job.stats.prepMs),runMs:Math.round(job.stats.runMs),
+        blendMs:Math.round(job.stats.blendMs),
+        tiles:job.stats.tiles,runs:job.stats.runs,
+        fallbackNotes:job.fallbackNotes}});
   }catch(e){
     post({type:'error',jobId:job.id,message:e.message||String(e),
       cancelled:!!(e.aiCancelled||job.cancelled),stage:job.stage,fatal:!!e.aiFatal});
@@ -1815,37 +1954,68 @@ function printSheet(){
 }
 
 /* ================= Perjelas Teks AI (Swin2SR) =================
-   Model penuh (bukan lightweight, bukan GAN) agar huruf tidak berubah
-   bentuk: RealWorld x4 untuk foto HP, Classical x4 untuk sumber bersih.
-   Inferensi 100% di browser via ONNX Runtime Web (WebGPU, fallback
-   WASM); dokumen tidak diunggah. Unduhan model, sesi ONNX, dan loop
-   tile berjalan di Dedicated Web Worker (blob #aiWorkerSrc) supaya
-   progress tidak macet saat tab di latar: dulu loop tile di halaman
-   utama menunggu requestAnimationFrame tiap tile, dan rAF tidak
-   pernah jalan di tab latar. Bila worker tidak bisa dibuat (mis.
-   diblokir iframe), fallback berurutan ke halaman utama dengan pesan
-   status spesifik. Model diunduh malas saat varian
-   dipilih lalu disimpan di Cache API. Urutan proses: hasil crop yang
-   sudah diluruskan -> AI -> filter, jadi canvas AI belum difilter dan
-   menjadi sumber preview/ekspor/PDF/cetak lewat renderScan. Gambar
-   asli tetap utuh di page.src; hasil AI hanya berlaku untuk potongan
-   (sudut+rotasi) yang sama persis, mengubah crop menonaktifkannya. */
+   Mode Seimbang/Maksimal: model penuh (bukan GAN) agar huruf tidak
+   berubah bentuk, RealWorld x4 untuk foto HP, Classical x4 untuk sumber
+   bersih. Mode Cepat: Swin2SR Lightweight x2, eksplisit berlabel
+   kualitas di bawah versi penuh, bukan pengganti diam-diam.
+   Kecepatan: laporan Dihyan 5-10 mnt/gambar di WebGPU dengan CPU/GPU
+   tidak jenuh dan browser lag = overhead sinkronisasi/partisi graph per
+   session.run (graph Swin2SR ribuan node), diperparah tile 192 (35 run
+   per halaman). Perbaikan: tile 320 + batch 2 di WebGPU (~9 tile/5 run
+   mode Seimbang), overlap 24, cap input per mode, q8 di WASM, fp32 di
+   WebGPU (file fp16 resmi Xenova gagal jalan di ORT CPU/WASM karena
+   metadata shape outputnya salah), fallback konfigurasi bertahap dengan
+   alasan spesifik, diagnostik per tahap, progress UI di-throttle.
+   Inferensi 100% di browser via ONNX Runtime Web; dokumen tidak
+   diunggah. Unduhan model, sesi ONNX, dan loop tile berjalan di
+   Dedicated Web Worker (blob #aiWorkerSrc) supaya progress tidak macet
+   saat tab di latar dan main thread tidak terbebani kerja piksel.
+   Bila worker tidak bisa dibuat, fallback ke halaman utama dengan
+   konfigurasi yang sama dan pesan status spesifik. Model diunduh malas
+   lalu disimpan di Cache API; sesi dipakai ulang antar halaman.
+   Urutan: hasil crop diluruskan -> AI -> filter. Gambar asli utuh di
+   page.src; hasil AI hanya berlaku untuk potongan yang sama persis. */
 var AI_MODELS={
-  realworld:{label:'RealWorld',sizeText:'±53 MB',bytes:52772645,
-    url:'https://huggingface.co/Xenova/swin2SR-realworld-sr-x4-64-bsrgan-psnr/resolve/main/onnx/model.onnx',
-    desc:'Untuk dokumen hasil foto HP yang buram, noise, atau terkompresi. Unduhan pertama ±53 MB, lalu tersimpan di cache browser.'},
-  classical:{label:'Classical',sizeText:'±55 MB',bytes:55020184,
-    url:'https://huggingface.co/Xenova/swin2SR-classical-sr-x4-64/resolve/main/onnx/model.onnx',
-    desc:'Untuk sumber yang sudah bersih dan tajam, misalnya hasil scan atau screenshot. Unduhan pertama ±55 MB, lalu tersimpan di cache browser.'}
+  realworld:{label:'RealWorld',scale:4,
+    desc:'Untuk dokumen hasil foto HP yang buram, noise, atau terkompresi.',
+    files:{
+      fp32:{label:'RealWorld',precision:'fp32',sizeText:'±53 MB',bytes:52772645,
+        url:'https://huggingface.co/Xenova/swin2SR-realworld-sr-x4-64-bsrgan-psnr/resolve/main/onnx/model.onnx'},
+      q8:{label:'RealWorld',precision:'q8',sizeText:'±21 MB',bytes:21438622,
+        url:'https://huggingface.co/Xenova/swin2SR-realworld-sr-x4-64-bsrgan-psnr/resolve/main/onnx/model_quantized.onnx'}}},
+  classical:{label:'Classical',scale:4,
+    desc:'Untuk sumber yang sudah bersih dan tajam, misalnya hasil scan atau screenshot.',
+    files:{
+      fp32:{label:'Classical',precision:'fp32',sizeText:'±55 MB',bytes:55020184,
+        url:'https://huggingface.co/Xenova/swin2SR-classical-sr-x4-64/resolve/main/onnx/model.onnx'},
+      q8:{label:'Classical',precision:'q8',sizeText:'±22 MB',bytes:21622515,
+        url:'https://huggingface.co/Xenova/swin2SR-classical-sr-x4-64/resolve/main/onnx/model_quantized.onnx'}}},
+  lightweight:{label:'Lightweight x2',scale:2,
+    desc:'Swin2SR Lightweight x2 untuk mode Cepat.',
+    files:{
+      fp32:{label:'Lightweight x2',precision:'fp32',sizeText:'±8 MB',bytes:8078888,
+        url:'https://huggingface.co/Xenova/swin2SR-lightweight-x2-64/resolve/main/onnx/model.onnx'},
+      q8:{label:'Lightweight x2',precision:'q8',sizeText:'±7 MB',bytes:7082844,
+        url:'https://huggingface.co/Xenova/swin2SR-lightweight-x2-64/resolve/main/onnx/model_quantized.onnx'}}}
+};
+var AI_MODES={
+  cepat:{label:'Cepat',capLong:1152,capPx:900000,
+    desc:'Mode Cepat memakai Swin2SR Lightweight x2 (unduhan ±7-8 MB), bukan RealWorld/Classical penuh. Jauh lebih cepat, kualitas di bawah versi penuh: teks kecil bisa kurang tajam, periksa sebelum ekspor.'},
+  seimbang:{label:'Seimbang',capLong:896,capPx:560000,
+    desc:'Mode Seimbang (disarankan): model penuh, input dibatasi sisi panjang 896 px lalu hasil disesuaikan ke target 300 DPI. Unduhan pertama ±53 MB di WebGPU (fp32) atau ±21 MB di CPU (q8), lalu tersimpan di cache browser.'},
+  maksimal:{label:'Maksimal',capLong:1152,capPx:900000,
+    desc:'Mode Maksimal: model penuh dengan input sampai sisi panjang 1152 px. Kualitas tertinggi, proses paling lama. Unduhan pertama ±53 MB di WebGPU (fp32) atau ±21 MB di CPU (q8), lalu tersimpan di cache browser.'}
 };
 var ORT_DIST='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
-var AI_TILE=192,AI_OVERLAP=32,AI_SCALE=4; /* tile kelipatan window 8 */
-var AI_INPUT_LONG=1152,AI_INPUT_PX=900000; /* batas input model */
+var AI_OVERLAP=24;
 var AI_STORE_LONG=3508,AI_STORE_PX=12500000; /* batas canvas hasil */
-var aiStore={},aiSeq=0,aiVariant='realworld',aiRunning=false,aiCtl=null;
-var aiForceKey=null,aiModelCache=null,aiSessionCache=null,ortPromise=null,webgpuPromise=null;
+var aiStore={},aiSeq=0,aiVariant='realworld',aiMode='seimbang',aiRunning=false,aiCtl=null;
+var aiForceKey=null,aiModelCache={},aiSessionCache={},ortPromise=null,webgpuPromise=null;
 var aiWorker=null,aiWorkerUrl=null,aiWorkerBroken=null,aiJobSeq=0;
-var aiWakeLock=null,aiLastProg=null,aiWasHidden=false;
+var aiWakeLock=null,aiLastProg=null,aiWasHidden=false,aiProgAt=0;
+var aiBackend={known:false,webgpu:false,shaderF16:false,adapter:'',reason:''};
+var AI_LUT=new Float32Array(256);
+for(var aiLi=0;aiLi<256;aiLi++)AI_LUT[aiLi]=aiLi/255;
 
 function cropDims(page){
   var rot=page.rotation%180!==0;
@@ -1867,7 +2037,27 @@ function aiSufficient(page){
   var d=cropDims(page);
   return Math.max(d.w,d.h)>=aiTargetLong()*0.9;
 }
-function aiForceKeyOf(page){return page.id+':'+aiVariant+':'+aiKeyOf(page)}
+function aiForceKeyOf(page){return page.id+':'+aiMode+':'+aiVariant+':'+aiKeyOf(page)}
+function aiModelKey(){return aiMode==='cepat'?'lightweight':aiVariant}
+function aiScale(){return AI_MODELS[aiModelKey()].scale}
+function aiSimd(){
+  try{
+    return typeof WebAssembly!=='undefined'&&WebAssembly.validate(new Uint8Array([
+      0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]));
+  }catch(e){return false}
+}
+function aiThreads(){
+  var coi=!!window.crossOriginIsolated;
+  return{coi:coi,threads:coi?Math.min(8,navigator.hardwareConcurrency||2):1,simd:aiSimd()};
+}
+function fmtDur(ms){
+  if(ms==null||!isFinite(ms))return '?';
+  if(ms<1000)return Math.round(ms)+' ms';
+  var s=ms/1000;
+  if(s<90)return s.toFixed(s<10?1:0).replace('.',',')+' dtk';
+  var m=Math.floor(s/60),r=Math.round(s-m*60);
+  return m+' mnt'+(r?' '+r+' dtk':'');
+}
 function pruneAiStore(){
   var keep={};
   pages.forEach(function(p){
@@ -1878,13 +2068,64 @@ function pruneAiStore(){
   });
   Object.keys(aiStore).forEach(function(id){if(!keep[id])delete aiStore[id]});
 }
+function aiInputLong(page){
+  var mode=AI_MODES[aiMode],d=cropDims(page);
+  var lng=Math.max(d.w,d.h),sht=Math.max(1,Math.min(d.w,d.h));
+  return Math.max(64,Math.min(lng,mode.capLong,
+    Math.floor(Math.sqrt(mode.capPx*lng/sht))));
+}
+function aiInputDims(page){
+  var d=cropDims(page),s=aiInputLong(page)/Math.max(d.w,d.h);
+  return{w:Math.max(1,Math.round(d.w*s)),h:Math.max(1,Math.round(d.h*s))};
+}
+function aiTilePositions(len,tile){
+  if(len<=tile)return[0];
+  var stride=tile-AI_OVERLAP,ps=[],p;
+  for(p=0;p+tile<len;p+=stride)ps.push(p);
+  if(ps[ps.length-1]!==len-tile)ps.push(len-tile);
+  return ps;
+}
+function aiPlan(){
+  /* rencana konfigurasi untuk estimasi; konfigurasi nyata diputuskan
+     worker/halaman utama dan dilaporkan di diagnostik */
+  if(aiBackend.known&&!aiBackend.webgpu)
+    return{ep:'wasm',precision:'q8',tile:256,batch:1,label:'CPU (WASM) q8, tile 256'};
+  return{ep:'webgpu',precision:'fp32',tile:320,batch:2,label:'WebGPU fp32, tile 320 batch 2'};
+}
+function aiTileGrid(page){
+  var plan=aiPlan(),d=aiInputDims(page);
+  var xs=aiTilePositions(d.w,plan.tile),ys=aiTilePositions(d.h,plan.tile);
+  return{plan:plan,inW:d.w,inH:d.h,tiles:xs.length*ys.length,
+    runs:ys.length*Math.ceil(xs.length/plan.batch)};
+}
+function aiEstimateText(page){
+  var g=aiTileGrid(page),th=aiThreads(),range;
+  if(g.plan.ep==='webgpu'){
+    range=aiMode==='cepat'?'±10-60 dtk/halaman'
+      :aiMode==='seimbang'?'±0,5-4 mnt/halaman':'±1-8 mnt/halaman';
+  }else if(th.threads>1){
+    range=aiMode==='cepat'?'±1-4 mnt/halaman':'beberapa menit/halaman';
+  }else{
+    range=aiMode==='cepat'?'±2-6 mnt/halaman pada 1 thread'
+      :'bisa >10 mnt/halaman pada 1 thread, mode Cepat disarankan';
+  }
+  return 'Rencana: '+g.plan.label+', overlap '+AI_OVERLAP+', input '+g.inW+'×'+g.inH
+    +' px, '+g.tiles+' tile dalam '+g.runs+' run. Perkiraan kasar '+range
+    +' (tergantung perangkat; ETA pasti tampil setelah tile pertama).';
+}
 function syncAiControls(page){
+  document.querySelectorAll('#aiModeSeg button').forEach(function(b){
+    b.classList.toggle('on',b.dataset.m===aiMode)});
   document.querySelectorAll('#aiSeg button').forEach(function(b){
-    b.classList.toggle('on',b.dataset.v===aiVariant)});
-  $('#aiDesc').textContent=AI_MODELS[aiVariant].desc;
+    b.classList.toggle('on',b.dataset.v===aiVariant);
+    b.disabled=aiMode==='cepat';
+  });
+  $('#aiDesc').textContent=aiMode==='cepat'?AI_MODES.cepat.desc
+    :AI_MODELS[aiVariant].desc+' '+AI_MODES[aiMode].desc;
   var runBtn=$('#aiRunBtn'),allBtn=$('#aiAllBtn');
   if(!page){
     $('#aiResNote').textContent='';
+    $('#aiEstNote').textContent='';
     runBtn.disabled=allBtn.disabled=true;
     $('#aiCompareBtn').disabled=$('#aiRevertBtn').disabled=true;
     $('#compareBtn').textContent='Tahan: asli';
@@ -1892,12 +2133,15 @@ function syncAiControls(page){
   }
   var d=cropDims(page),active=aiActive(page),sufficient=aiSufficient(page);
   var note='Potongan saat ini '+d.w+'×'+d.h+' px · target 300 DPI sisi panjang ±'+aiTargetLong()+' px.';
-  if(active)note+=' Hasil AI '+AI_MODELS[page.ai.variant].label+' aktif untuk potongan ini.';
+  if(active)note+=' Hasil AI '+AI_MODELS[page.ai.variant].label
+    +(page.ai.mode?' (mode '+AI_MODES[page.ai.mode].label+')':'')+' aktif untuk potongan ini.';
   else if(page.ai)note+=' Hasil AI tidak berlaku karena potongan berubah; proses ulang atau urungkan perubahan crop.';
   else if(sufficient)note+=' Resolusi sumber sudah cukup untuk target, AI biasanya tidak perlu.';
   $('#aiResNote').textContent=note;
+  $('#aiEstNote').textContent=aiEstimateText(page);
   runBtn.disabled=false;allBtn.disabled=false;
-  runBtn.textContent=(active&&page.ai.variant===aiVariant)?'Proses ulang halaman ini'
+  runBtn.textContent=(active&&page.ai.variant===aiModelKey()&&page.ai.mode===aiMode)
+    ?'Proses ulang halaman ini'
     :(sufficient&&!active&&aiForceKey!==aiForceKeyOf(page))?'Tetap perjelas AI':'Perjelas halaman ini';
   allBtn.textContent=pages.length>1?'Perjelas semua halaman ('+pages.length+')':'Perjelas semua halaman';
   $('#aiCompareBtn').disabled=!active;
@@ -1907,22 +2151,45 @@ function syncAiControls(page){
 function detectWebGPU(){
   if(webgpuPromise)return webgpuPromise;
   webgpuPromise=(async function(){
-    var ok=false;
+    var info={known:true,webgpu:false,shaderF16:false,adapter:'',reason:''};
     try{
-      if(navigator.gpu&&navigator.gpu.requestAdapter)
-        ok=!!await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
-    }catch(e){ok=false}
-    var el=$('#aiEpNote');
-    if(el)el.textContent=ok
-      ?'WebGPU tersedia — worker latar memakai GPU perangkat ini bila tersedia di worker, jika tidak memakai CPU (WASM).'
-      :'WebGPU tidak tersedia di halaman ini — proses memakai CPU (WASM) di worker latar dan bisa sangat lambat, terutama halaman penuh.';
-    return ok;
+      if(!navigator.gpu||!navigator.gpu.requestAdapter){
+        info.reason='navigator.gpu tidak tersedia di halaman ini';
+      }else{
+        var adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
+        if(!adapter)info.reason='requestAdapter(high-performance) mengembalikan null';
+        else{
+          info.webgpu=true;
+          try{info.shaderF16=!!(adapter.features&&adapter.features.has('shader-f16'))}catch(e){}
+          try{
+            var ai=adapter.info||{};
+            info.adapter=[ai.vendor,ai.architecture,ai.device].filter(Boolean).join(' ');
+          }catch(e){}
+        }
+      }
+    }catch(e){info.reason='requestAdapter gagal: '+(e.message||e)}
+    aiBackend=info;
+    var th=aiThreads(),el=$('#aiEpNote');
+    if(el)el.textContent=(info.webgpu
+      ?'WebGPU tersedia'+(info.adapter?' ('+info.adapter+')':'')
+        +', shader-f16 '+(info.shaderF16?'ada':'tidak ada')
+        +' — rencana WebGPU fp32 tile 320 batch 2 di worker latar (model fp16 resmi tidak dipakai: file-nya gagal jalan di ONNX Runtime).'
+      :'WebGPU tidak tersedia ('+info.reason+') — proses memakai CPU (WASM q8, tile 256) dan bisa sangat lambat.')
+      +' WASM '+th.threads+' thread, crossOriginIsolated='+(th.coi?'ya':'tidak')
+      +', SIMD '+(th.simd?'ya':'tidak')+'.';
+    syncControls();
+    return info;
   })();
   return webgpuPromise;
 }
 function aiCancelledError(){var e=new Error('Proses AI dibatalkan.');e.aiCancelled=true;return e}
-function showAiProg(text,pct,running){
+/* progress UI di-throttle maks ~4x/detik agar update DOM tidak membuat
+   browser lag; pesan fase/final selalu tampil seketika (force) */
+function showAiProg(text,pct,running,force){
   aiLastProg={text:text,pct:pct,running:running};
+  var t=Date.now();
+  if(!force&&running&&t-aiProgAt<250)return;
+  aiProgAt=t;
   var wrap=$('#aiProg');
   wrap.hidden=false;
   $('#aiProgText').textContent=text;
@@ -1930,6 +2197,43 @@ function showAiProg(text,pct,running){
   var btn=$('#aiCancelBtn');
   btn.textContent=running?'Batal':'Tutup';
   btn.disabled=false;
+}
+function aiDiagText(diag,pathNote){
+  if(!diag)return'';
+  var avg=diag.tiles?Math.round((diag.prepMs+diag.runMs+diag.blendMs)/diag.tiles):0;
+  return 'Diagnostik: '+pathNote+' · '+(diag.ep==='webgpu'?'WebGPU':'CPU (WASM)')
+    +' '+diag.precision+', tile '+diag.tile+' batch '+diag.batch
+    +', '+diag.tiles+' tile/'+diag.runs+' run, rata-rata '+fmtDur(avg)+'/tile'
+    +' · unduh/cache '+fmtDur(diag.downloadMs)+', muat sesi '+fmtDur(diag.sessionMs)
+    +', persiapan tile '+fmtDur(diag.prepMs)
+    +', inferensi+readback '+fmtDur(diag.runMs)
+    +', blending '+fmtDur(diag.blendMs)
+    +' · WASM '+diag.threads+' thread, crossOriginIsolated='+(diag.coi?'ya':'tidak')
+    +', SIMD '+(diag.simd?'ya':'tidak')
+    +(diag.ep==='webgpu'?', shader-f16 '+(diag.shaderF16?'ada':'tidak ada'):'')
+    +(diag.fallbackNotes&&diag.fallbackNotes.length
+      ?'\nFallback: '+diag.fallbackNotes.join(' '):'');
+}
+/* konfirmasi dalam halaman (bukan dialog browser) sebelum jalur lambat */
+function aiConfirmSlow(text,showFast){
+  return new Promise(function(resolve){
+    var wrap=$('#aiProg'),box=$('#aiConfirm');
+    wrap.hidden=false;
+    $('#aiProgText').textContent=text;
+    $('#aiProgFill').style.width='0%';
+    $('#aiCancelBtn').hidden=true;
+    $('#aiConfirmFast').hidden=!showFast;
+    box.hidden=false;
+    wrap.scrollIntoView({block:'nearest'});
+    function done(choice){
+      box.hidden=true;
+      $('#aiCancelBtn').hidden=false;
+      resolve(choice);
+    }
+    $('#aiConfirmGo').onclick=function(){done('go')};
+    $('#aiConfirmFast').onclick=function(){done('fast')};
+    $('#aiConfirmNo').onclick=function(){done('no')};
+  });
 }
 /* Wake Lock selama proses supaya layar HP tidak mati di tengah jalan.
    Tidak didukung/ditolak browser: abaikan tanpa error. Browser melepas
@@ -1960,9 +2264,8 @@ document.addEventListener('visibilitychange',function(){
     }
     return;
   }
-  /* kembali terlihat: tampilkan progress terbaru dari worker saat itu juga */
   if(aiLastProg&&!$('#aiProg').hidden)
-    showAiProg(aiLastProg.text,aiLastProg.pct,aiLastProg.running);
+    showAiProg(aiLastProg.text,aiLastProg.pct,aiLastProg.running,true);
   if(aiRunning){
     acquireAiWakeLock();
     setStatus('Kembali ke tab ini. Proses AI lanjut di latar selama tab disembunyikan'
@@ -1994,8 +2297,8 @@ function loadOrt(){
       if(!window.ort){reject(new Error('Runtime AI termuat tetapi tidak terinisialisasi.'));return}
       try{
         window.ort.env.wasm.wasmPaths=ORT_DIST;
-        window.ort.env.wasm.numThreads=window.crossOriginIsolated
-          ?Math.min(4,navigator.hardwareConcurrency||2):1;
+        window.ort.env.wasm.numThreads=aiThreads().threads;
+        window.ort.env.wasm.simd=true;
       }catch(e){/* abaikan, pakai bawaan */}
       resolve(window.ort);
     };
@@ -2005,32 +2308,32 @@ function loadOrt(){
   });
   return ortPromise;
 }
-async function fetchModel(variant,ctl,onPhase){
-  var model=AI_MODELS[variant];
-  if(aiModelCache&&aiModelCache.variant===variant)return aiModelCache.buffer;
-  var cache=null;
+async function fetchModelFile(file,ctl,ctx){
+  if(aiModelCache[file.url])return aiModelCache[file.url];
+  var t0=performance.now(),cache=null;
   try{if(window.caches)cache=await caches.open('wikajaya-swin2sr-v1')}catch(e){cache=null}
   if(cache){
     try{
-      var hit=await cache.match(model.url);
+      var hit=await cache.match(file.url);
       if(hit){
-        onPhase('Memuat model '+model.label+' dari cache browser…',100);
+        ctx.phase('Memuat model '+file.label+' ('+file.precision+') dari cache browser…',100,true);
         var cached=await hit.arrayBuffer();
-        aiModelCache={variant:variant,buffer:cached};
+        aiModelCache[file.url]=cached;
+        ctx.stats.downloadMs+=performance.now()-t0;
         return cached;
       }
     }catch(e){/* cache rusak: unduh ulang */}
   }
-  onPhase('Mengunduh model '+model.label+' ('+model.sizeText+')…',0);
+  ctx.phase('Mengunduh model '+file.label+' '+file.precision+' ('+file.sizeText+')…',0,true);
   var resp;
   try{
-    resp=await fetch(model.url,{signal:ctl.abort.signal});
+    resp=await fetch(file.url,{signal:ctl.abort.signal});
   }catch(e){
     if(ctl.cancelled)throw aiCancelledError();
-    throw new Error('Gagal mengunduh model '+model.label+': '+(e.message||e)+'. Periksa koneksi internet.');
+    throw new Error('Gagal mengunduh model '+file.label+': '+(e.message||e)+'. Periksa koneksi internet.');
   }
-  if(!resp.ok)throw new Error('Gagal mengunduh model '+model.label+': server menjawab HTTP '+resp.status+'.');
-  var total=parseInt(resp.headers.get('content-length')||'0',10)||model.bytes;
+  if(!resp.ok)throw new Error('Gagal mengunduh model '+file.label+': server menjawab HTTP '+resp.status+'.');
+  var total=parseInt(resp.headers.get('content-length')||'0',10)||file.bytes;
   var buffer;
   if(resp.body&&resp.body.getReader){
     var reader=resp.body.getReader(),chunks=[],loaded=0;
@@ -2039,12 +2342,12 @@ async function fetchModel(variant,ctl,onPhase){
         var part=await reader.read();
         if(part.done)break;
         chunks.push(part.value);loaded+=part.value.length;
-        onPhase('Mengunduh model '+model.label+': '+(loaded/1048576).toFixed(1)
+        ctx.phase('Mengunduh model '+file.label+' '+file.precision+': '+(loaded/1048576).toFixed(1)
           +' dari '+(total/1048576).toFixed(1)+' MB…',loaded/total*100);
       }
     }catch(e){
       if(ctl.cancelled)throw aiCancelledError();
-      throw new Error('Unduhan model '+model.label+' terputus: '+(e.message||e));
+      throw new Error('Unduhan model '+file.label+' terputus: '+(e.message||e));
     }
     var all=new Uint8Array(loaded),off=0;
     chunks.forEach(function(c){all.set(c,off);off+=c.length});
@@ -2053,59 +2356,41 @@ async function fetchModel(variant,ctl,onPhase){
     buffer=await resp.arrayBuffer();
   }
   if(cache){
-    try{await cache.put(model.url,new Response(buffer.slice(0),
+    try{await cache.put(file.url,new Response(buffer.slice(0),
       {headers:{'Content-Type':'application/octet-stream'}}))}catch(e){/* kuota cache: abaikan */}
   }
-  aiModelCache={variant:variant,buffer:buffer};
+  aiModelCache[file.url]=buffer;
+  ctx.stats.downloadMs+=performance.now()-t0;
   return buffer;
 }
-function releaseAiSession(){
-  if(aiSessionCache&&aiSessionCache.session&&aiSessionCache.session.release){
-    try{aiSessionCache.session.release()}catch(e){}
-  }
-  aiSessionCache=null;
-}
-async function getAiSession(variant,ep,ctl,onPhase){
-  if(aiSessionCache&&aiSessionCache.variant===variant&&aiSessionCache.ep===ep)
-    return aiSessionCache.session;
-  releaseAiSession();
+async function getAiSession(file,ep,ctl,ctx){
+  var key=file.url+'|'+ep;
+  if(aiSessionCache[key])return aiSessionCache[key];
+  if(ctx.sessionFails&&ctx.sessionFails[key])throw ctx.sessionFails[key];
   var ort=await loadOrt();
-  var buffer=await fetchModel(variant,ctl,onPhase);
+  var buffer=await fetchModelFile(file,ctl,ctx);
   if(ctl.cancelled)throw aiCancelledError();
-  onPhase('Menyiapkan model '+AI_MODELS[variant].label+' di '
-    +(ep==='webgpu'?'WebGPU':'CPU (WASM)')+'…',100);
-  var session;
+  ctx.phase('Menyiapkan model '+file.label+' '+file.precision+' di '
+    +(ep==='webgpu'?'WebGPU':'CPU (WASM '+aiThreads().threads+' thread)')+'…',100,true);
+  var t0=performance.now(),session;
   try{
     session=await ort.InferenceSession.create(buffer.slice(0),{
-      executionProviders:ep==='webgpu'?['webgpu','wasm']:['wasm'],
-      graphOptimizationLevel:'all'});
+      executionProviders:ep==='webgpu'?['webgpu']:['wasm'],
+      graphOptimizationLevel:'all',logSeverityLevel:3});
   }catch(e){
     if(ctl.cancelled)throw aiCancelledError();
-    throw new Error('Gagal membuat sesi '+(ep==='webgpu'?'WebGPU':'WASM')
-      +' untuk model '+AI_MODELS[variant].label+': '+(e.message||e));
+    var err=new Error('Gagal membuat sesi '+(ep==='webgpu'?'WebGPU':'WASM')
+      +' untuk model '+file.label+' '+file.precision+': '+(e.message||e));
+    if(!ctx.sessionFails)ctx.sessionFails={};
+    ctx.sessionFails[key]=err;
+    throw err;
   }
-  aiSessionCache={variant:variant,ep:ep,session:session};
+  ctx.stats.sessionMs+=performance.now()-t0;
+  aiSessionCache[key]=session;
   return session;
 }
-function aiTilePositions(len){
-  if(len<=AI_TILE)return[0];
-  var stride=AI_TILE-AI_OVERLAP,ps=[],p;
-  for(p=0;p+AI_TILE<len;p+=stride)ps.push(p);
-  if(ps[ps.length-1]!==len-AI_TILE)ps.push(len-AI_TILE);
-  return ps;
-}
-function aiInputLong(page){
-  var d=cropDims(page),lng=Math.max(d.w,d.h),sht=Math.max(1,Math.min(d.w,d.h));
-  return Math.max(64,Math.min(lng,AI_INPUT_LONG,
-    Math.floor(Math.sqrt(AI_INPUT_PX*lng/sht))));
-}
-function aiTileCount(page){
-  var d=cropDims(page),s=aiInputLong(page)/Math.max(d.w,d.h);
-  return aiTilePositions(Math.round(d.w*s)).length
-        *aiTilePositions(Math.round(d.h*s)).length;
-}
-function aiFeather(left,right){
-  var n=AI_TILE*AI_SCALE,w=new Float32Array(n),i,t;
+function aiFeather(left,right,n){
+  var w=new Float32Array(n),i,t;
   for(i=0;i<n;i++){
     var v=1;
     if(left>0){t=clamp(i/left,0,1);v*=t*t*(3-2*t)}
@@ -2114,21 +2399,41 @@ function aiFeather(left,right){
   }
   return w;
 }
-/* satu halaman: warp tanpa filter -> tile Swin2SR x4 dengan overlap
-   dan blending smoothstep -> canvas hasil (dibatasi untuk disimpan).
+function aiAttempts(webgpuOk){
+  var list=[];
+  if(webgpuOk){
+    list.push({ep:'webgpu',precision:'fp32',tile:320,batch:2});
+    list.push({ep:'webgpu',precision:'fp32',tile:320,batch:1});
+    list.push({ep:'webgpu',precision:'fp32',tile:256,batch:1});
+    list.push({ep:'webgpu',precision:'fp32',tile:192,batch:1});
+  }
+  list.push({ep:'wasm',precision:'q8',tile:256,batch:1});
+  list.push({ep:'wasm',precision:'fp32',tile:192,batch:1});
+  return list;
+}
+function aiCfgText(cfg){
+  return (cfg.ep==='webgpu'?'WebGPU':'CPU (WASM)')+' '+cfg.precision
+    +', tile '+cfg.tile+', batch '+cfg.batch;
+}
+/* satu halaman di halaman utama (jalur cadangan): warp tanpa filter ->
+   tile batch per baris dengan overlap + blending -> canvas hasil.
    Akumulasi per pita baris agar memori tidak meledak di halaman A4. */
-async function processPageAI(page,variant,session,ep,ctl,onTile){
-  var ort=window.ort;
+async function processPageAI(page,session,cfg,ctl,onTile,ctx){
+  var ort=window.ort,TILE=cfg.tile,SCALE=aiScale(),BATCH=cfg.batch;
   var input=renderScan(page,aiInputLong(page),true,{noAI:true});
   var iw=input.width,ih=input.height;
-  if(iw<16||ih<16)throw new Error('Potongan terlalu kecil untuk diproses AI ('+iw+'×'+ih+' px).');
+  if(iw<16||ih<16){
+    var small=new Error('Potongan terlalu kecil untuk diproses AI ('+iw+'×'+ih+' px).');
+    small.aiFatal=true;throw small;
+  }
   var src=ctx2d(input).getImageData(0,0,iw,ih).data;
-  var xs=aiTilePositions(iw),ys=aiTilePositions(ih);
-  var total=xs.length*ys.length,done=0;
-  var outW=iw*AI_SCALE,outH=ih*AI_SCALE,TO=AI_TILE*AI_SCALE;
+  var xs=aiTilePositions(iw,TILE),ys=aiTilePositions(ih,TILE);
+  var total=xs.length*ys.length,done=0,runs=0;
+  var outW=iw*SCALE,outH=ih*SCALE,TO=TILE*SCALE,plane=TO*TO,tilePx=TILE*TILE;
   var outCanvas=mkCanvas(outW,outH),octx=ctx2d(outCanvas);
   var acc=new Float32Array(outW*TO*3),wacc=new Float32Array(outW*TO);
-  var bandTop=0;
+  var bandTop=0,pageT0=performance.now();
+  var prepMs=0,runMs=0,blendMs=0;
   function finalizeRows(count){
     if(count<=0)return;
     var img=octx.createImageData(outW,count),od=img.data;
@@ -2144,59 +2449,90 @@ async function processPageAI(page,variant,session,ep,ctl,onTile){
     wacc.copyWithin(0,count*outW);wacc.fill(0,(TO-count)*outW);
     bandTop+=count;
   }
-  var tensor=new Float32Array(3*AI_TILE*AI_TILE);
+  var tensor=new Float32Array(BATCH*3*tilePx);
   var inName=session.inputNames[0],outName=session.outputNames[0];
   for(var yi=0;yi<ys.length;yi++){
-    for(var xi=0;xi<xs.length;xi++){
+    var ty=ys[yi];
+    for(var xi0=0;xi0<xs.length;xi0+=BATCH){
       if(ctl.cancelled)throw aiCancelledError();
-      var tx=xs[xi],ty=ys[yi],x,y;
-      for(y=0;y<AI_TILE;y++){
-        var sy=clamp(ty+y,0,ih-1);
-        for(x=0;x<AI_TILE;x++){
-          var sx=clamp(tx+x,0,iw-1),si=(sy*iw+sx)*4,ti=y*AI_TILE+x;
-          tensor[ti]=src[si]/255;
-          tensor[AI_TILE*AI_TILE+ti]=src[si+1]/255;
-          tensor[2*AI_TILE*AI_TILE+ti]=src[si+2]/255;
+      var bCount=Math.min(BATCH,xs.length-xi0),b,x,y;
+      var tPrep=performance.now();
+      for(b=0;b<bCount;b++){
+        var txp=xs[xi0+b],bOff=b*3*tilePx;
+        for(y=0;y<TILE;y++){
+          var sy=clamp(ty+y,0,ih-1),rowBase=sy*iw,tRow=y*TILE;
+          for(x=0;x<TILE;x++){
+            var sx=clamp(txp+x,0,iw-1),si=(rowBase+sx)*4,ti=tRow+x;
+            tensor[bOff+ti]=AI_LUT[src[si]];
+            tensor[bOff+tilePx+ti]=AI_LUT[src[si+1]];
+            tensor[bOff+2*tilePx+ti]=AI_LUT[src[si+2]];
+          }
         }
       }
+      prepMs+=performance.now()-tPrep;
       var feeds={};
-      feeds[inName]=new ort.Tensor('float32',tensor,[1,3,AI_TILE,AI_TILE]);
-      var results;
+      feeds[inName]=new ort.Tensor('float32',
+        bCount===BATCH?tensor:tensor.slice(0,bCount*3*tilePx),[bCount,3,TILE,TILE]);
+      var results,tRun=performance.now();
       try{
         results=await session.run(feeds);
       }catch(e){
         if(ctl.cancelled)throw aiCancelledError();
         throw new Error('Inferensi Swin2SR gagal di tile '+(done+1)+' dari '+total
-          +' ('+(ep==='webgpu'?'WebGPU':'WASM')+'): '+(e.message||e));
+          +' ('+aiCfgText(cfg)+', halaman utama): '+(e.message||e));
       }
+      runMs+=performance.now()-tRun;runs++;
       var out=results[outName];
-      if(!out||!out.dims||out.dims[2]!==TO||out.dims[3]!==TO)
-        throw new Error('Output model tidak sesuai (diharapkan tile '+TO+'×'+TO+' px).');
-      var od2=out.data,plane=TO*TO;
-      var wx=aiFeather(xi>0?(xs[xi-1]+AI_TILE-tx)*AI_SCALE:0,
-                       xi<xs.length-1?(tx+AI_TILE-xs[xi+1])*AI_SCALE:0);
-      var wy=aiFeather(yi>0?(ys[yi-1]+AI_TILE-ty)*AI_SCALE:0,
-                       yi<ys.length-1?(ty+AI_TILE-ys[yi+1])*AI_SCALE:0);
-      var gx0=tx*AI_SCALE,gy0=ty*AI_SCALE-bandTop;
-      var ww=Math.min(TO,outW-gx0),hh=Math.min(TO,outH-ty*AI_SCALE);
-      for(y=0;y<hh;y++){
-        var rowW=wy[y],accRow=(gy0+y)*outW,srcRow=y*TO;
-        for(x=0;x<ww;x++){
-          var wgt=rowW*wx[x];
-          if(wgt<=0)continue;
-          var ai3=(accRow+gx0+x)*3,oi=srcRow+x;
-          acc[ai3]+=od2[oi]*wgt;
-          acc[ai3+1]+=od2[plane+oi]*wgt;
-          acc[ai3+2]+=od2[2*plane+oi]*wgt;
-          wacc[accRow+gx0+x]+=wgt;
+      if(!out||!out.dims||out.dims[0]!==bCount||out.dims[2]!==TO||out.dims[3]!==TO)
+        throw new Error('Output model tidak sesuai (diharapkan '+bCount+' tile '+TO+'×'+TO+' px).');
+      var od2=out.data;
+      if(!isFinite(od2[0])||!isFinite(od2[Math.floor(od2.length/2)])||!isFinite(od2[od2.length-1]))
+        throw new Error('Output model berisi nilai tidak valid (NaN/Infinity) pada konfigurasi ini.');
+      var tBlend=performance.now();
+      for(b=0;b<bCount;b++){
+        var tx=xs[xi0+b],oOff=b*3*plane;
+        var left=xi0+b>0?(xs[xi0+b-1]+TILE-tx)*SCALE:0;
+        var right=xi0+b<xs.length-1?(tx+TILE-xs[xi0+b+1])*SCALE:0;
+        var top=yi>0?(ys[yi-1]+TILE-ty)*SCALE:0;
+        var bottom=yi<ys.length-1?(ty+TILE-ys[yi+1])*SCALE:0;
+        var wx=aiFeather(left,right,TO),wy=aiFeather(top,bottom,TO);
+        var gx0=tx*SCALE,gy0=ty*SCALE-bandTop;
+        var ww=Math.min(TO,outW-gx0),hh=Math.min(TO,outH-ty*SCALE);
+        var ix0=Math.min(ww,left),ix1=Math.max(ix0,ww-right);
+        var iy0=Math.min(hh,top),iy1=Math.max(iy0,hh-bottom);
+        for(y=0;y<hh;y++){
+          var rowW=wy[y],accRow=(gy0+y)*outW,srcRow=y*TO;
+          var interiorRow=(y>=iy0&&y<iy1);
+          for(x=0;x<ww;x++){
+            var ai3=(accRow+gx0+x)*3,oi=oOff+srcRow+x;
+            if(interiorRow&&x>=ix0&&x<ix1){
+              acc[ai3]+=od2[oi];
+              acc[ai3+1]+=od2[plane+oi];
+              acc[ai3+2]+=od2[2*plane+oi];
+              wacc[accRow+gx0+x]+=1;
+            }else{
+              var wgt=rowW*wx[x];
+              if(wgt<=0)continue;
+              acc[ai3]+=od2[oi]*wgt;
+              acc[ai3+1]+=od2[plane+oi]*wgt;
+              acc[ai3+2]+=od2[2*plane+oi]*wgt;
+              wacc[accRow+gx0+x]+=wgt;
+            }
+          }
         }
       }
-      done++;onTile(done,total);
+      blendMs+=performance.now()-tBlend;
+      done+=bCount;
+      var elapsed=performance.now()-pageT0;
+      onTile({done:done,total:total,cfg:cfg,
+        avgMs:done?elapsed/done:0,etaMs:done?elapsed/done*(total-done):0,
+        prepMs:prepMs,runMs:runMs,blendMs:blendMs});
       await yieldTask(); /* bukan nextFrame(): rAF macet di tab latar */
     }
-    finalizeRows((yi+1<ys.length?ys[yi+1]*AI_SCALE:outH)-bandTop);
+    finalizeRows((yi+1<ys.length?ys[yi+1]*SCALE:outH)-bandTop);
   }
-  /* sesuaikan ke target simpan (sekitar 300 DPI kertas), bukan x4 mentah */
+  ctx.stats.prepMs+=prepMs;ctx.stats.runMs+=runMs;ctx.stats.blendMs+=blendMs;
+  ctx.stats.tiles+=total;ctx.stats.runs+=runs;
   var s=Math.min(1,AI_STORE_LONG/Math.max(outW,outH),
     Math.sqrt(AI_STORE_PX/(outW*outH)));
   var stored=outCanvas;
@@ -2206,13 +2542,15 @@ async function processPageAI(page,variant,session,ep,ctl,onTile){
     scx.imageSmoothingEnabled=true;scx.imageSmoothingQuality='high';
     scx.drawImage(outCanvas,0,0,stored.width,stored.height);
   }
-  return{canvas:stored,inW:iw,inH:ih};
+  return{canvas:stored,inW:iw,inH:ih,
+    diag:{ep:cfg.ep,precision:cfg.precision,tile:TILE,batch:BATCH,tiles:total,runs:runs,
+      prepMs:Math.round(prepMs),runMs:Math.round(runMs),blendMs:Math.round(blendMs)}};
 }
 /* ---- klien worker latar ----
-   Urutan jalur: worker latar (WebGPU di worker, fallback WASM di
-   worker) -> halaman utama (WebGPU, fallback WASM). Setiap penurunan
-   jalur diumumkan dengan alasan spesifik di progress/status, tidak
-   pernah gagal diam-diam, dan tidak pernah fallback ke model GAN. */
+   Urutan jalur: worker latar (WebGPU tile320 batch2, fallback bertahap
+   sampai WASM q8) -> halaman utama dengan konfigurasi yang sama.
+   Setiap penurunan jalur diumumkan dengan alasan spesifik, tidak pernah
+   gagal diam-diam, dan tidak pernah fallback ke model GAN. */
 function ensureAiWorker(){
   if(aiWorker)return Promise.resolve(aiWorker);
   if(aiWorkerBroken)return Promise.reject(new Error(aiWorkerBroken));
@@ -2245,8 +2583,6 @@ function ensureAiWorker(){
       if(!ev.data||ev.data.type!=='pong'||settled)return;
       settled=true;cleanup();aiWorker=worker;
       worker.addEventListener('error',function(ev2){
-        /* crash di luar pekerjaan aktif; saat pekerjaan aktif handler
-           pekerjaan yang menangani dan menandai worker rusak */
         if(!aiRunning){
           aiWorker=null;
           aiWorkerBroken='Worker latar berhenti ('+(ev2.message||'error tidak dikenal')+').';
@@ -2279,27 +2615,36 @@ function canvasFromWorkerResult(res){
   scx.drawImage(full,0,0,stored.width,stored.height);
   return stored;
 }
-function applyAiResult(page,variant,canvas,inW,inH,ctx){
+function applyAiResult(page,modelKey,canvas,inW,inH,ctx,diag){
   pushHistory(page);
-  var aiObj={id:++aiSeq,variant:variant,key:aiKeyOf(page),
-    canvas:canvas,inW:inW,inH:inH};
+  var aiObj={id:++aiSeq,variant:modelKey,mode:aiMode,key:aiKeyOf(page),
+    canvas:canvas,inW:inW,inH:inH,diag:diag||null};
   aiStore[aiObj.id]=aiObj;
   page.ai=aiObj;
   ctx.applied[page.id]=true;
   ctx.donePages++;
-  ctx.completedTiles+=aiTileCount(page);
   if(ctx.donePages===1)view='result';
   refreshAll();
 }
-async function runAiInWorker(todo,variant,ctl,ctx){
-  var model=AI_MODELS[variant];
+function aiTileProgText(pageNo,pageCount,m,where){
+  return 'Halaman '+pageNo+' dari '+pageCount
+    +' · tile '+m.done+' dari '+m.total
+    +' · '+(m.ep==='webgpu'?'WebGPU':'CPU (WASM)')+' '+m.precision
+    +', tile '+m.tile+' batch '+m.batch+' · '+where
+    +'\nRata-rata '+fmtDur(m.avgMs)+'/tile, sisa ±'+fmtDur(m.etaMs)
+    +' · persiapan '+fmtDur(m.prepMs)+', inferensi+readback '+fmtDur(m.runMs)
+    +', blending '+fmtDur(m.blendMs)
+    +(m.threads?' · WASM '+m.threads+' thread, crossOriginIsolated='
+      +(m.coi?'ya':'tidak'):'');
+}
+async function runAiInWorker(todo,modelKey,ctl,ctx){
+  var model=AI_MODELS[modelKey];
   var worker=await ensureAiWorker();
   if(ctl.cancelled)throw aiCancelledError();
   /* input semua halaman disiapkan di muka dan dikirim sekali, supaya
      halaman utama tidak berada di jalur kritis antarhalaman saat tab
-     berada di latar; worker memproses semuanya dan mengirim progress
-     serta hasil tiap halaman lewat postMessage */
-  var inputs=[],transfers=[],tilesBefore=[],acc=0,i,page,input,data;
+     berada di latar */
+  var inputs=[],transfers=[],i,page,input,data;
   for(i=0;i<todo.length;i++){
     page=todo[i];
     input=renderScan(page,aiInputLong(page),true,{noAI:true});
@@ -2311,14 +2656,14 @@ async function runAiInWorker(todo,variant,ctl,ctx){
     data=ctx2d(input).getImageData(0,0,input.width,input.height);
     inputs.push({width:input.width,height:input.height,buffer:data.data.buffer});
     transfers.push(data.data.buffer);
-    tilesBefore.push(acc);acc+=aiTileCount(page);
   }
   var jobId=++aiJobSeq;
   ctl.cancelWorker=function(){
     try{worker.postMessage({type:'cancel',jobId:jobId})}catch(e){}
   };
   if(ctl.cancelled)throw aiCancelledError();
-  ctx.phase('Menyiapkan worker latar Perjelas Teks AI ('+model.label+')…',0);
+  ctx.phase('Menyiapkan worker latar Perjelas Teks AI ('+model.label
+    +', mode '+AI_MODES[aiMode].label+')…',0,true);
   return new Promise(function(resolve,reject){
     function cleanup(){
       worker.removeEventListener('message',onMsg);
@@ -2335,19 +2680,18 @@ async function runAiInWorker(todo,variant,ctl,ctx){
       var m=ev.data||{};if(m.jobId!==jobId)return;
       if(m.type==='progress'){
         if(m.kind==='tile'){
-          ctx.phase('Halaman '+(m.pageIndex+1)+' dari '+todo.length
-            +' · tile '+m.done+' dari '+m.total
-            +' · '+(m.ep==='webgpu'?'WebGPU':'CPU (WASM)')+' · worker latar',
-            (tilesBefore[m.pageIndex]+m.done)/Math.max(1,ctx.totalTiles)*100);
-        }else ctx.phase(m.text,m.pct);
+          ctx.phase(aiTileProgText(m.pageIndex+1,todo.length,m,'worker latar'),
+            (m.pageIndex+m.done/Math.max(1,m.total))/todo.length*100);
+        }else ctx.phase(m.text,m.pct,true);
       }else if(m.type==='page-done'){
         try{
-          applyAiResult(todo[m.pageIndex],variant,
-            canvasFromWorkerResult(m),m.inW,m.inH,ctx);
+          applyAiResult(todo[m.pageIndex],modelKey,
+            canvasFromWorkerResult(m),m.inW,m.inH,ctx,m.diag);
         }catch(e){cleanup();e.aiStage='apply';reject(e)}
       }else if(m.type==='done'){
         cleanup();
-        ctx.pathNote='worker latar ('+(m.ep==='webgpu'?'WebGPU':'CPU/WASM')+')';
+        ctx.pathNote='worker latar';
+        ctx.diag=m.diag;
         resolve();
       }else if(m.type==='error'){
         cleanup();
@@ -2359,10 +2703,8 @@ async function runAiInWorker(todo,variant,ctl,ctx){
     worker.addEventListener('message',onMsg);
     worker.addEventListener('error',onErr);
     try{
-      worker.postMessage({type:'run',jobId:jobId,variant:variant,
-        model:{label:model.label,sizeText:model.sizeText,
-               bytes:model.bytes,url:model.url},
-        ortDist:ORT_DIST,pages:inputs},transfers);
+      worker.postMessage({type:'run',jobId:jobId,mode:aiMode,scale:model.scale,
+        files:model.files,ortDist:ORT_DIST,pages:inputs},transfers);
     }catch(e){
       cleanup();aiWorker=null;
       aiWorkerBroken='Gagal mengirim pekerjaan ke worker latar ('+(e.message||e)+').';
@@ -2370,51 +2712,71 @@ async function runAiInWorker(todo,variant,ctl,ctx){
     }
   });
 }
-/* jalur cadangan terakhir: proses di halaman utama seperti dulu, tapi
-   loop tile tidak lagi menunggu requestAnimationFrame */
-async function runAiOnMain(todo,variant,ctl,ctx,reason){
+/* jalur cadangan terakhir: proses di halaman utama dengan konfigurasi
+   dan fallback bertahap yang sama seperti worker */
+async function runAiOnMain(todo,modelKey,ctl,ctx,reason){
+  var model=AI_MODELS[modelKey];
   var note=reason+' Beralih ke proses di halaman utama (tanpa worker latar): '
     +'jangan tutup tab ini, dan browser bisa menjeda proses bila tab lama berada di latar.';
-  ctx.phase(note,0);
+  ctx.phase(note,0,true);
   setStatus(note);
   await loadOrt();
   if(ctl.cancelled)throw aiCancelledError();
-  var ep=(await detectWebGPU())?'webgpu':'wasm';
-  if(ep==='wasm')
-    ctx.phase('WebGPU tidak tersedia, memakai CPU (WASM) di halaman utama. '
-      +'Proses bisa sangat lambat; tombol Batal tetap bisa dipakai.',0);
+  var backend=await detectWebGPU();
+  var attempts=aiAttempts(backend.webgpu),attemptIdx=0,lastCfg=null;
+  var th=aiThreads(),totalPages=ctx.donePages+todo.length;
+  ctx.phase('Backend halaman utama: '+(backend.webgpu
+      ?'WebGPU'+(backend.adapter?' ('+backend.adapter+')':'')
+        +', shader-f16 '+(backend.shaderF16?'ada':'tidak ada')
+      :'CPU (WASM) — WebGPU tidak tersedia: '+backend.reason)
+    +' · WASM '+th.threads+' thread, crossOriginIsolated='+(th.coi?'ya':'tidak')
+    +', SIMD '+(th.simd?'ya':'tidak')
+    +' · rencana awal: '+aiCfgText(attempts[0])+', overlap '+AI_OVERLAP,0,true);
   for(var i=0;i<todo.length;i++){
-    var page=todo[i];
-    var epTry=ep,retried=false,result=null;
-    for(;;){
+    var page=todo[i],result=null,lastErr=null;
+    for(var a=attemptIdx;a<attempts.length;a++){
+      var cfg=attempts[a];
       try{
-        var session=await getAiSession(variant,epTry,ctl,ctx.phase);
-        result=await processPageAI(page,variant,session,epTry,ctl,function(d,t){
-          ctx.phase('Halaman '+(ctx.donePages+1)+' dari '+ctx.todoCount
-            +' · tile '+d+' dari '+t
-            +' · '+(epTry==='webgpu'?'WebGPU':'CPU (WASM)')+' · halaman utama',
-            (ctx.completedTiles+d)/Math.max(1,ctx.totalTiles)*100);
-        });
+        var session=await getAiSession(model.files[cfg.precision],cfg.ep,ctl,ctx);
+        result=await processPageAI(page,session,cfg,ctl,function(m){
+          ctx.phase(aiTileProgText(ctx.donePages+1,totalPages,
+            {done:m.done,total:m.total,ep:m.cfg.ep,precision:m.cfg.precision,
+             tile:m.cfg.tile,batch:m.cfg.batch,avgMs:m.avgMs,etaMs:m.etaMs,
+             prepMs:m.prepMs,runMs:m.runMs,blendMs:m.blendMs,
+             threads:th.threads,coi:th.coi},'halaman utama'),
+            (ctx.donePages+m.done/Math.max(1,m.total))/totalPages*100);
+        },ctx);
+        attemptIdx=a;lastCfg=cfg;
         break;
       }catch(e){
         if(e.aiCancelled||ctl.cancelled)throw aiCancelledError();
-        if(epTry==='webgpu'&&!retried){
-          retried=true;epTry='wasm';ep='wasm';
-          releaseAiSession();
-          ctx.phase('WebGPU di halaman utama gagal ('+(e.message||e)
-            +'). Mencoba CPU (WASM), proses bisa sangat lambat…',0);
-          continue;
+        if(e.aiFatal)throw e;
+        lastErr=e;
+        if(a+1<attempts.length){
+          var fnote='Konfigurasi '+aiCfgText(cfg)+' gagal ('+(e.message||e)
+            +'). Turun ke '+aiCfgText(attempts[a+1])+' dan mengulang halaman ini.';
+          ctx.fallbackNotes.push(fnote);
+          ctx.phase(fnote,0,true);
         }
-        throw e;
       }
     }
-    ctx.pathNote='halaman utama ('+(epTry==='webgpu'?'WebGPU':'CPU/WASM')+')';
-    applyAiResult(page,variant,result.canvas,result.inW,result.inH,ctx);
+    if(!result)throw lastErr||new Error('Semua konfigurasi AI gagal.');
+    applyAiResult(page,modelKey,result.canvas,result.inW,result.inH,ctx,result.diag);
   }
+  ctx.pathNote='halaman utama';
+  ctx.diag={ep:lastCfg?lastCfg.ep:'wasm',precision:lastCfg?lastCfg.precision:'',
+    tile:lastCfg?lastCfg.tile:0,batch:lastCfg?lastCfg.batch:1,
+    threads:th.threads,coi:th.coi,simd:th.simd,shaderF16:backend.shaderF16,
+    adapter:backend.adapter,
+    downloadMs:Math.round(ctx.stats.downloadMs),
+    sessionMs:Math.round(ctx.stats.sessionMs),
+    prepMs:Math.round(ctx.stats.prepMs),runMs:Math.round(ctx.stats.runMs),
+    blendMs:Math.round(ctx.stats.blendMs),
+    tiles:ctx.stats.tiles,runs:ctx.stats.runs,
+    fallbackNotes:ctx.fallbackNotes};
 }
 async function runAI(list,single){
   if(aiRunning||!list.length)return;
-  var variant=aiVariant,model=AI_MODELS[variant];
   if(single){
     var page0=list[0];
     if(aiSufficient(page0)&&!aiActive(page0)&&aiForceKey!==aiForceKeyOf(page0)){
@@ -2424,62 +2786,91 @@ async function runAI(list,single){
       return;
     }
   }
-  var todo=[],skippedDone=0,skippedSufficient=0;
-  list.forEach(function(page){
-    if(!single&&aiActive(page)&&page.ai.variant===variant){skippedDone++;return}
-    if(!single&&aiSufficient(page)&&!aiActive(page)){skippedSufficient++;return}
-    todo.push(page);
-  });
-  if(!todo.length){
+  function computeTodo(){
+    var modelKey=aiModelKey(),todo=[],skippedDone=0,skippedSufficient=0;
+    list.forEach(function(page){
+      if(!single&&aiActive(page)&&page.ai.variant===modelKey&&page.ai.mode===aiMode){skippedDone++;return}
+      if(!single&&aiSufficient(page)&&!aiActive(page)){skippedSufficient++;return}
+      todo.push(page);
+    });
+    return{todo:todo,skippedDone:skippedDone,skippedSufficient:skippedSufficient};
+  }
+  var plan=computeTodo();
+  if(!plan.todo.length){
     setStatus('Tidak ada halaman yang perlu diproses: '
-      +(skippedDone?skippedDone+' sudah memakai AI '+model.label+'. ':'')
-      +(skippedSufficient?skippedSufficient+' resolusinya sudah cukup.':''));
+      +(plan.skippedDone?plan.skippedDone+' sudah memakai AI '+AI_MODELS[aiModelKey()].label+' mode '+AI_MODES[aiMode].label+'. ':'')
+      +(plan.skippedSufficient?plan.skippedSufficient+' resolusinya sudah cukup.':''));
     return;
   }
+  /* peringatan khusus jalur CPU 1 thread: bisa bermenit-menit per gambar */
+  var backend=await detectWebGPU(),th=aiThreads();
+  if(!backend.webgpu&&th.threads<=1){
+    var choice=await aiConfirmSlow(
+      'WebGPU tidak tersedia ('+backend.reason+'), jadi proses memakai CPU (WASM q8, tile 256, 1 thread, crossOriginIsolated=tidak). '
+      +'Mode '+AI_MODES[aiMode].label+': '+aiEstimateText(plan.todo[0])
+      +'\nLanjut, pakai mode Cepat (Lightweight x2), atau batal?',
+      aiMode!=='cepat');
+    if(choice==='no'){
+      showAiProg('Proses AI dibatalkan sebelum mulai. Halaman tidak diubah.',null,false,true);
+      setStatus('Proses AI dibatalkan sebelum mulai.');
+      return;
+    }
+    if(choice==='fast'){
+      aiMode='cepat';aiForceKey=null;
+      syncControls();
+      plan=computeTodo();
+      if(!plan.todo.length){
+        setStatus('Tidak ada halaman yang perlu diproses pada mode Cepat.');
+        return;
+      }
+    }
+  }
+  var todo=plan.todo,modelKey=aiModelKey(),model=AI_MODELS[modelKey];
   aiRunning=true;
   var ctl={cancelled:false,cancelWorker:null,
     abort:(window.AbortController?new AbortController():{signal:undefined,abort:function(){}})};
   aiCtl=ctl;
-  showAiProg('Menyiapkan Perjelas Teks AI ('+model.label+')…',0,true);
+  showAiProg('Menyiapkan Perjelas Teks AI ('+model.label+', mode '
+    +AI_MODES[aiMode].label+')…\n'+aiEstimateText(todo[0]),0,true,true);
   syncControls();
   $('#aiProg').scrollIntoView({block:'nearest'});
   acquireAiWakeLock();
   var ctx={
-    todoCount:todo.length,
-    totalTiles:todo.reduce(function(n,p){return n+aiTileCount(p)},0),
-    completedTiles:0,donePages:0,applied:{},pathNote:'',
-    phase:function(text,pct){showAiProg(text,pct,true)}
+    todoCount:todo.length,donePages:0,applied:{},pathNote:'',diag:null,
+    fallbackNotes:[],
+    stats:{downloadMs:0,sessionMs:0,prepMs:0,runMs:0,blendMs:0,tiles:0,runs:0},
+    phase:function(text,pct,force){showAiProg(text,pct,true,force)}
   };
   try{
     try{
-      await runAiInWorker(todo,variant,ctl,ctx);
+      await runAiInWorker(todo,modelKey,ctl,ctx);
     }catch(e){
       if(e.aiCancelled||ctl.cancelled)throw aiCancelledError();
       var remaining=todo.filter(function(p){return !ctx.applied[p.id]});
       if(e.aiFatal||!remaining.length)throw e;
-      /* worker/WebGPU worker tidak bisa jalan: lanjutkan halaman yang
-         belum selesai di halaman utama, dengan alasan yang spesifik */
-      await runAiOnMain(remaining,variant,ctl,ctx,e.message||String(e));
+      await runAiOnMain(remaining,modelKey,ctl,ctx,e.message||String(e));
     }
-    var summary='Perjelas Teks AI '+model.label+' selesai via '+ctx.pathNote
-      +': '+ctx.donePages+' halaman diproses'
-      +(skippedDone?', '+skippedDone+' dilewati (sudah AI)':'')
-      +(skippedSufficient?', '+skippedSufficient+' dilewati (resolusi sudah cukup)':'')
+    var summary='Perjelas Teks AI '+model.label+' mode '+AI_MODES[aiMode].label
+      +' selesai via '+ctx.pathNote+': '+ctx.donePages+' halaman diproses'
+      +(plan.skippedDone?', '+plan.skippedDone+' dilewati (sudah AI)':'')
+      +(plan.skippedSufficient?', '+plan.skippedSufficient+' dilewati (resolusi sudah cukup)':'')
       +'. Periksa teks kecil sebelum ekspor.';
-    showAiProg(summary,100,false);
+    var diag=aiDiagText(ctx.diag,ctx.pathNote);
+    if(diag)$('#aiDiag').textContent=diag;
+    showAiProg(summary+(diag?'\n'+diag:''),100,false,true);
     setStatus(summary);
   }catch(e){
     var msg;
     if(e.aiCancelled||ctl.cancelled){
       msg='Proses AI dibatalkan. '+ctx.donePages
         +' halaman selesai; halaman yang sedang diproses tidak diubah.';
-      showAiProg(msg,null,false);
+      showAiProg(msg,null,false,true);
       setStatus(msg);
     }else{
       msg=(e.message||String(e))+' '
         +(ctx.donePages?ctx.donePages+' halaman sebelumnya sudah selesai; halaman yang gagal tidak diubah.'
                        :'Halaman tidak diubah.');
-      showAiProg(msg,null,false);
+      showAiProg(msg,null,false,true);
       setStatus(msg,true);
     }
   }finally{
@@ -2488,6 +2879,13 @@ async function runAI(list,single){
     refreshAll();
   }
 }
+document.querySelectorAll('#aiModeSeg button').forEach(function(b){
+  b.addEventListener('click',function(){
+    if(aiMode===b.dataset.m)return;
+    aiMode=b.dataset.m;aiForceKey=null;
+    syncControls();
+  });
+});
 document.querySelectorAll('#aiSeg button').forEach(function(b){
   b.addEventListener('click',function(){
     if(aiVariant===b.dataset.v)return;
@@ -2740,8 +3138,10 @@ window.__scanner={
   },
   aiActive:function(i){return aiActive(pages[i])},
   aiInfo:function(i){var p=pages[i];return p&&p.ai?{variant:p.ai.variant,
+    mode:p.ai.mode||null,diag:p.ai.diag||null,
     active:aiActive(p),w:p.ai.canvas.width,h:p.ai.canvas.height,
     inW:p.ai.inW,inH:p.ai.inH}:null},
+  aiMode:function(){return aiMode},
   aiRunning:function(){return aiRunning},
   aiWorkerState:function(){return{worker:!!aiWorker,broken:aiWorkerBroken,
     wakeLock:!!aiWakeLock,lastProg:aiLastProg}},
