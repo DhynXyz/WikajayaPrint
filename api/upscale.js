@@ -52,7 +52,8 @@ function findImageUrl(value, depth = 0) {
 
 function upstreamMessage(data, fallback) {
   if (data && typeof data === "object") {
-    const msg = data.error?.message || data.error || data.message || data.detail;
+    const msg =
+      data.error?.message || data.error?.error || data.error || data.message || data.detail;
     if (typeof msg === "string" && msg.trim()) return msg.trim().slice(0, 300);
   }
   return fallback;
@@ -108,6 +109,7 @@ export default {
     const ext = contentType === "image/png" ? "png" : contentType === "image/webp" ? "webp" : "jpg";
     const form = new FormData();
     form.append("image", new Blob([body], { type: contentType }), `dokumen.${ext}`);
+    form.append("model", "realesrgan");
     form.append("scale", scale);
 
     let upstream;
