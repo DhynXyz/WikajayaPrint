@@ -136,7 +136,27 @@ main{flex:1;display:grid;grid-template-columns:148px 1fr 292px;min-height:0}
 #resultWrap.show{display:block}
 #resultWrap.zoomed{cursor:grab}
 #resultWrap.panning{cursor:grabbing}
-#resultCanvas{position:absolute;left:50%;top:50%;background:#fff;box-shadow:var(--shadow);transform-origin:center;image-rendering:auto}
+#resultCanvas,#beforeCanvas{position:absolute;left:50%;top:50%;background:#fff;box-shadow:var(--shadow);transform-origin:center;image-rendering:auto}
+#beforeCanvas{z-index:2;display:none}
+/* slider comparison sebelum/sesudah: overlay tepat sebesar canvas hasil
+   yang tampil (dihitung di layoutResult), jadi garis/handle/label tidak
+   ikut membesar saat zoom dan posisinya selalu sejajar dengan gambar */
+#compareOverlay{position:absolute;z-index:5;pointer-events:none}
+#compareOverlay[hidden]{display:none}
+.cmpLabel{position:absolute;top:8px;padding:3px 8px;background:var(--ink);color:var(--paper);
+  font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.02em;white-space:nowrap;
+  box-shadow:0 1px 5px rgba(0,0,0,.35)}
+#cmpLabelBefore{left:8px}
+#cmpLabelAfter{right:8px}
+#cmpLine{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--accent);
+  box-shadow:0 0 0 1px rgba(255,255,255,.65),0 0 8px rgba(0,0,0,.35)}
+#cmpHandle{position:absolute;top:50%;width:52px;height:52px;margin:-26px 0 0 -26px;
+  display:grid;place-items:center;pointer-events:auto;touch-action:none;cursor:ew-resize;background:none}
+#cmpHandle .cmpGrip{width:42px;height:42px;border-radius:50%;background:var(--paper);
+  border:2.5px solid var(--accent);box-shadow:0 2px 8px rgba(0,0,0,.4);display:grid;place-items:center;
+  color:var(--accent);font-size:17px;font-weight:800;letter-spacing:1px;line-height:1;user-select:none}
+#cmpHandle:active .cmpGrip,#cmpHandle:focus-visible .cmpGrip{background:var(--accent);color:var(--accent-ink)}
+.btn.on{background:var(--ink);border-color:var(--ink);color:var(--paper)}
 #resultZoom{position:absolute;right:12px;bottom:12px;z-index:6;display:flex;align-items:stretch;
   border:1px solid var(--rule);background:var(--paper);box-shadow:var(--shadow)}
 #resultZoom button{min-width:38px;min-height:38px;padding:4px 10px;font-size:16px;font-weight:600;background:var(--paper2)}
@@ -258,6 +278,14 @@ fieldset:disabled{opacity:.45}
       </div>
       <div id="resultWrap">
         <canvas id="resultCanvas" title="Klik dua kali untuk zoom, seret untuk menggeser"></canvas>
+        <canvas id="beforeCanvas" aria-hidden="true"></canvas>
+        <div id="compareOverlay" hidden>
+          <span class="cmpLabel" id="cmpLabelBefore">Sebelum &middot; asli</span>
+          <span class="cmpLabel" id="cmpLabelAfter">Sesudah</span>
+          <div id="cmpLine" aria-hidden="true"></div>
+          <div id="cmpHandle" role="slider" tabindex="0" aria-label="Geser perbandingan sebelum dan sesudah"
+               aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" title="Seret untuk membandingkan sebelum / sesudah"><span class="cmpGrip" aria-hidden="true">&#8249;&#8250;</span></div>
+        </div>
         <div id="resultZoom" role="group" aria-label="Zoom preview hasil">
           <button id="rzOut" title="Zoom out" aria-label="Zoom out preview hasil">&minus;</button>
           <span id="rzPct" aria-live="polite">100%</span>
@@ -316,8 +344,9 @@ fieldset:disabled{opacity:.45}
       <div id="sliders"></div>
       <div class="btnrow" style="margin-top:12px">
         <button class="btn" id="applyAllBtn">Terapkan ke semua</button>
-        <button class="btn" id="compareBtn">Tahan: asli</button>
+        <button class="btn" id="compareBtn" aria-pressed="true" title="Slider perbandingan di preview Hasil: kiri sebelum (asli tanpa filter/AI), kanan sesudah (hasil akhir)">Bandingkan</button>
       </div>
+      <p class="note">Bandingkan menampilkan slider sebelum/sesudah di preview Hasil: kiri asli tanpa filter dan tanpa AI, kanan hasil akhir (filter + AI bila aktif). Seret garisnya untuk menggeser.</p>
     </section>
     <section>
       <h2>Perjelas Teks AI</h2>
@@ -331,7 +360,7 @@ fieldset:disabled{opacity:.45}
           <button data-s="4">4&times;</button>
         </div>
         <p class="note">Server Free.ai (Real-ESRGAN Standard) memproses di server, biasanya jauh lebih cepat daripada mode Lokal. Kuota gratis kira-kira 30 gambar per hari untuk seluruh pemakai; bila habis, server menjawab kuota habis dan mode Lokal tetap bisa dipakai.</p>
-        <p class="note">Skala 2&times; lebih aman untuk teks. Real-ESRGAN adalah model generatif, jadi teks sangat kecil, angka, stempel, dan tanda tangan bisa berubah bentuk &mdash; selalu periksa hasil dengan tombol tahan &ldquo;sebelum AI&rdquo; sebelum dipakai.</p>
+        <p class="note">Skala 2&times; lebih aman untuk teks. Real-ESRGAN adalah model generatif, jadi teks sangat kecil, angka, stempel, dan tanda tangan bisa berubah bentuk &mdash; selalu periksa hasil dengan slider Bandingkan (sebelum/sesudah) sebelum dipakai.</p>
         <p class="note" id="aiServerHostNote" hidden></p>
         <p class="note" id="aiConsentNote"></p>
         <button class="linkbtn" id="aiConsentRevoke" hidden>Cabut persetujuan Server</button>
@@ -355,7 +384,7 @@ fieldset:disabled{opacity:.45}
       <button class="btn primary big" id="aiRunBtn">Perjelas halaman ini</button>
       <button class="btn big" id="aiAllBtn">Perjelas semua halaman</button>
       <div class="half">
-        <button class="btn" id="aiCompareBtn" disabled>Tahan: sebelum AI</button>
+        <button class="btn" id="aiCompareBtn" disabled aria-pressed="true" title="Slider perbandingan di preview Hasil: kiri sebelum (asli tanpa filter/AI), kanan sesudah (hasil akhir)">Bandingkan</button>
         <button class="btn" id="aiRevertBtn" disabled>Kembali ke asli</button>
       </div>
       <p class="note" id="aiPrivacyNote"></p>
@@ -1271,7 +1300,10 @@ function processCanvas(canvas,page,skipFilter){
 /* ================= state ================= */
 var PAPERS={a4:{w:210,h:297,label:'A4'},f4:{w:215.9,h:330.2,label:'F4'},
   letter:{w:215.9,h:279.4,label:'Letter'},crop:null};
-var pages=[],sel=-1,view='crop',paper='a4',marginMm=10,compare=false;
+var pages=[],sel=-1,view='crop',paper='a4',marginMm=10;
+/* slider comparison sebelum/sesudah di preview Hasil: nyala secara
+   bawaan, garis di tengah; comparePos 0..1 = lebar sisi Sebelum */
+var compare=true,comparePos=0.5;
 var pageSeq=0;
 function defaultAdj(){return{brightness:0,contrast:0,saturation:0,temperature:0,sharpness:0,bwSens:50}}
 function fullQuad(){return[{x:0.02,y:0.02},{x:0.98,y:0.02},{x:0.98,y:0.98},{x:0.02,y:0.98}]}
@@ -1342,13 +1374,26 @@ function renderScan(page,maxLong,skipFilter,opts){
 function composePage(page,dpi,skipFilter,opts){
   var scanMax,scan;
   if(paper==='crop'||!PAPERS[paper]){
+    if(opts&&opts.outW&&opts.outH){
+      /* sisi Sebelum slider comparison: paksa ukuran canvas persis sama
+         dengan sisi Sesudah agar kedua sisi sejajar piksel demi piksel */
+      scan=renderScan(page,Math.max(opts.outW,opts.outH),skipFilter,opts);
+      var outC=mkCanvas(opts.outW,opts.outH),cxC=ctx2d(outC);
+      cxC.fillStyle='#fff';cxC.fillRect(0,0,opts.outW,opts.outH);
+      cxC.imageSmoothingEnabled=true;cxC.imageSmoothingQuality='high';
+      cxC.drawImage(scan,0,0,opts.outW,opts.outH);
+      return{canvas:outC,wMm:opts.outW/dpi*25.4,hMm:opts.outH/dpi*25.4,
+        rect:{x:0,y:0,w:opts.outW,h:opts.outH}};
+    }
     scan=renderScan(page,Math.round(11.7*dpi),skipFilter,opts);
-    return{canvas:scan,wMm:scan.width/dpi*25.4,hMm:scan.height/dpi*25.4};
+    return{canvas:scan,wMm:scan.width/dpi*25.4,hMm:scan.height/dpi*25.4,
+      rect:{x:0,y:0,w:scan.width,h:scan.height}};
   }
   var p=PAPERS[paper];
   /* orientasi mengikuti hasil crop */
-  var dims=(!(opts&&opts.noAI)&&aiActive(page))
-    ?{w:page.ai.canvas.width,h:page.ai.canvas.height}:cropDims(page);
+  var dims=(opts&&opts.dims)?opts.dims
+    :((!(opts&&opts.noAI)&&aiActive(page))
+    ?{w:page.ai.canvas.width,h:page.ai.canvas.height}:cropDims(page));
   var landscape=dims.w>dims.h;
   var wMm=landscape?p.h:p.w, hMm=landscape?p.w:p.h;
   var W=Math.round(wMm/25.4*dpi),H=Math.round(hMm/25.4*dpi);
@@ -1364,12 +1409,20 @@ function composePage(page,dpi,skipFilter,opts){
   scan=renderScan(page,scanMax,skipFilter,opts);
   var out=mkCanvas(W,H),cx=ctx2d(out);
   cx.fillStyle='#fff';cx.fillRect(0,0,W,H);
-  var s=Math.min(dw/scan.width,dh/scan.height);
-  if(Math.abs(s-1)<0.01)s=1; /* hindari resample karena pembulatan */
-  var pw=scan.width*s,ph=scan.height*s;
+  var pw,ph,px,py;
+  if(opts&&opts.rect){
+    /* sisi Sebelum: tempel pada persegi yang persis sama dengan sisi
+       Sesudah (opts.rect dari compose Sesudah), bukan hitung ulang */
+    pw=opts.rect.w;ph=opts.rect.h;px=opts.rect.x;py=opts.rect.y;
+  }else{
+    var s=Math.min(dw/scan.width,dh/scan.height);
+    if(Math.abs(s-1)<0.01)s=1; /* hindari resample karena pembulatan */
+    pw=scan.width*s;ph=scan.height*s;
+    px=Math.round((W-pw)/2);py=Math.round((H-ph)/2);
+  }
   cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality='high';
-  cx.drawImage(scan,Math.round((W-pw)/2),Math.round((H-ph)/2),pw,ph);
-  return{canvas:out,wMm:wMm,hMm:hMm};
+  cx.drawImage(scan,px,py,pw,ph);
+  return{canvas:out,wMm:wMm,hMm:hMm,rect:{x:px,y:py,w:pw,h:ph}};
 }
 
 /* ================= riwayat undo/redo ================= */
@@ -1542,7 +1595,10 @@ function selectPage(i){
 /* ================= editor potong ================= */
 var stage=$('#stage'),editorWrap=$('#editorWrap'),editCanvas=$('#editCanvas'),
     overlay=$('#overlay'),loupe=$('#loupe'),resultWrap=$('#resultWrap'),
-    resultCanvas=$('#resultCanvas');
+    resultCanvas=$('#resultCanvas'),beforeCanvas=$('#beforeCanvas'),
+    compareOverlay=$('#compareOverlay'),cmpLine=$('#cmpLine'),
+    cmpHandle=$('#cmpHandle'),cmpLabelBefore=$('#cmpLabelBefore'),
+    cmpLabelAfter=$('#cmpLabelAfter');
 var viewRect=null; /* {x,y,w,h} posisi gambar di stage */
 var handles=[];
 (function buildHandles(){
@@ -1733,14 +1789,64 @@ function pointInQuad(pt,q){
    memicu render ulang lebih tajam setelah gestur berhenti
    (scheduleSharpRender). */
 var PREVIEW_MIN_DPI=200,PREVIEW_MAX_DPI=600,PREVIEW_QUICK_DPI=120;
-var rzCache={key:null,dpi:0};
+var rzCache={key:null,dpi:0,beforeContent:null,beforeDpi:0,rect:null,dims:null};
 var rzSharpTimer=null,rzLastRenderAt=0,rzSharpPending=false;
 var renderResultDebounced=debounce(function(){renderResult()},50);
 function resultContentKey(page){
-  return [page.id,page.rotation,page.filter,paper,marginMm,compare?1:0,
+  return [page.id,page.rotation,page.filter,paper,marginMm,
     aiActive(page)?page.ai.id:'-',
     page.corners.map(function(p){return p.x.toFixed(5)+','+p.y.toFixed(5)}).join(';'),
     JSON.stringify(page.adj)].join('|');
+}
+/* kunci isi sisi Sebelum: asli tanpa filter/penyesuaian dan tanpa AI,
+   jadi tidak bergantung filter/adj; hanya crop, rotasi, kertas, margin,
+   dan geometri sisi Sesudah (dimensi AI bila aktif). Menggeser slider
+   penyesuaian karena itu tidak me-render ulang sisi Sebelum. */
+function beforeContentKey(page){
+  return [page.id,page.rotation,paper,marginMm,
+    aiActive(page)?page.ai.id:'-',
+    page.corners.map(function(p){return p.x.toFixed(5)+','+p.y.toFixed(5)}).join(';')].join('|');
+}
+function syncCompareBtns(){
+  var label=compare?'Bandingkan: nyala':'Bandingkan';
+  [$('#compareBtn'),$('#aiCompareBtn')].forEach(function(b){
+    if(!b)return;
+    b.textContent=label;
+    b.setAttribute('aria-pressed',compare?'true':'false');
+    b.classList.toggle('on',compare);
+  });
+}
+function updateCompareLabels(page,dispW){
+  if(!page)return;
+  var adj=page.adj;
+  var hasFilter=page.filter!=='asli'||adj.brightness||adj.contrast||
+    adj.saturation||adj.temperature||adj.sharpness;
+  var parts=[];
+  if(hasFilter)parts.push('filter');
+  if(aiActive(page))parts.push('AI');
+  var before=(dispW&&dispW<540)?'Sebelum \u00b7 asli'
+    :'Sebelum \u00b7 asli tanpa filter/AI';
+  var after='Sesudah'+(parts.length?' \u00b7 '+parts.join(' + '):' \u00b7 belum ada edit');
+  if(cmpLabelBefore.textContent!==before)cmpLabelBefore.textContent=before;
+  if(cmpLabelAfter.textContent!==after)cmpLabelAfter.textContent=after;
+}
+/* render sisi Sebelum sekali per perubahan isi/DPI; menggeser garis
+   comparison sesudahnya hanya mengubah clip-path (applyComparePos) */
+function renderBefore(page,dpi){
+  var composed=composePage(page,dpi,true,{noAI:true,dims:rzCache.dims,
+    rect:rzCache.rect,outW:resultCanvas.width,outH:resultCanvas.height});
+  beforeCanvas.width=composed.canvas.width;
+  beforeCanvas.height=composed.canvas.height;
+  ctx2d(beforeCanvas).drawImage(composed.canvas,0,0);
+  rzCache.beforeContent=beforeContentKey(page);
+  rzCache.beforeDpi=dpi;
+}
+/* sisi Sebelum dirender ulang hanya bila isinya berubah atau DPI-nya
+   kurang dari kebutuhan saat ini; render cepat 120 DPI saat slider
+   penyesuaian digeser tidak menurunkan sisi Sebelum yang sudah tajam */
+function ensureBefore(page,dpi){
+  if(compare&&(rzCache.beforeContent!==beforeContentKey(page)||
+     (rzCache.beforeDpi||0)<dpi))renderBefore(page,dpi);
 }
 /* DPI preview: cukup agar piksel canvas >= piksel layar pada zoom saat
    ini (min 200, cap 600 khusus preview), dibulatkan ke tier 10 DPI.
@@ -1803,6 +1909,9 @@ function renderResult(){
      ter-upscale di compose (sumber kecil) dan teks buram berlapis */
   if(rzCache.key===key&&rzCache.dpi>=need*0.98&&rzCache.dpi<=need*1.3&&resultCanvas.width){
     rzSharpPending=false;
+    /* sisi Sesudah dari cache; sisi Sebelum dirender hanya bila belum
+       ada untuk isi/DPI ini (mis. comparison baru dinyalakan) */
+    ensureBefore(page,rzCache.dpi);
     layoutResult();updatePageInfo();return;
   }
   var dpi=need;
@@ -1814,14 +1923,18 @@ function renderResult(){
     dpi=PREVIEW_QUICK_DPI;
     scheduleSharpRender();
   }
-  /* tahan bandingkan: bila AI aktif tampilkan sebelum AI (filter sama),
-     bila tidak, perilaku lama yaitu gambar asli tanpa filter */
-  var beforeAI=compare&&aiActive(page);
-  var composed=composePage(page,dpi,compare&&!beforeAI,beforeAI?{noAI:true}:null);
+  /* sisi Sesudah = hasil akhir persis seperti ekspor (filter + AI bila
+     aktif); sisi Sebelum = crop asli tanpa filter/penyesuaian dan tanpa
+     AI, di-compose pada geometri yang sama (kertas/margin/persegi
+     tempel/DPI preview adaptif yang sama) supaya sejajar persis */
+  var composed=composePage(page,dpi,false);
   resultCanvas.width=composed.canvas.width;
   resultCanvas.height=composed.canvas.height;
   ctx2d(resultCanvas).drawImage(composed.canvas,0,0);
-  rzCache={key:key,dpi:dpi};
+  rzCache={key:key,dpi:dpi,beforeContent:rzCache.beforeContent,
+    beforeDpi:rzCache.beforeDpi,rect:composed.rect,
+    dims:aiActive(page)?{w:page.ai.canvas.width,h:page.ai.canvas.height}:cropDims(page)};
+  ensureBefore(page,dpi);
   rzLastRenderAt=Date.now();
   layoutResult();
   updatePageInfo();
@@ -1836,6 +1949,17 @@ function clampResultPan(){
   rz.x=clamp(rz.x,-maxX,maxX);
   rz.y=clamp(rz.y,-maxY,maxY);
 }
+/* posisi garis comparison: hanya clip sisi Sebelum + posisi garis/
+   handle di overlay, tanpa render ulang canvas mana pun */
+function applyComparePos(){
+  var pct=comparePos*100;
+  beforeCanvas.style.clipPath='inset(0 '+(100-pct)+'% 0 0)';
+  cmpLine.style.left=pct+'%';
+  cmpHandle.style.left=pct+'%';
+  cmpHandle.setAttribute('aria-valuenow',String(Math.round(pct)));
+  cmpLabelBefore.style.visibility=comparePos<0.07?'hidden':'visible';
+  cmpLabelAfter.style.visibility=comparePos>0.93?'hidden':'visible';
+}
 function layoutResult(){
   var W=resultWrap.clientWidth,H=resultWrap.clientHeight;
   if(!W||!H||!resultCanvas.width)return;
@@ -1843,10 +1967,31 @@ function layoutResult(){
   var s=Math.min((W-pad)/resultCanvas.width,(H-pad)/resultCanvas.height);
   rzFit={w:Math.max(1,Math.round(resultCanvas.width*s)),
          h:Math.max(1,Math.round(resultCanvas.height*s))};
-  resultCanvas.style.width=rzFit.w+'px';
-  resultCanvas.style.height=rzFit.h+'px';
   clampResultPan();
-  resultCanvas.style.transform='translate(-50%,-50%) translate('+rz.x+'px,'+rz.y+'px) scale('+rz.scale+')';
+  var tf='translate(-50%,-50%) translate('+rz.x+'px,'+rz.y+'px) scale('+rz.scale+')';
+  [resultCanvas,beforeCanvas].forEach(function(c){
+    c.style.width=rzFit.w+'px';
+    c.style.height=rzFit.h+'px';
+    c.style.transform=tf;
+  });
+  beforeCanvas.style.display=compare?'block':'none';
+  /* overlay tepat di atas gambar yang tampil (termasuk zoom/pan), agar
+     garis/handle/label sejajar gambar tetapi ukurannya tetap */
+  var dispW=rzFit.w*rz.scale,dispH=rzFit.h*rz.scale;
+  var left=W/2+rz.x-dispW/2,top=H/2+rz.y-dispH/2;
+  compareOverlay.hidden=!compare;
+  compareOverlay.style.left=left+'px';
+  compareOverlay.style.top=top+'px';
+  compareOverlay.style.width=dispW+'px';
+  compareOverlay.style.height=dispH+'px';
+  /* label tetap terlihat di dalam layar walau gambar di-zoom/pan */
+  var labelTop=Math.max(8,8-top)+'px';
+  cmpLabelBefore.style.left=Math.max(8,8-left)+'px';
+  cmpLabelBefore.style.top=labelTop;
+  cmpLabelAfter.style.right=Math.max(8,8-(W-(left+dispW)))+'px';
+  cmpLabelAfter.style.top=labelTop;
+  updateCompareLabels(cur(),dispW);
+  applyComparePos();
   $('#rzPct').textContent=Math.round(rz.scale*100)+'%';
   $('#rzOut').disabled=rz.scale<=RZ_MIN+0.001;
   $('#rzIn').disabled=rz.scale>=RZ_MAX-0.001;
@@ -1882,9 +2027,43 @@ resultWrap.addEventListener('dblclick',function(e){
   if(rz.scale>1.01)resetResultZoom();
   else setResultZoom(2,e.clientX,e.clientY);
 });
-var rzPointers=new Map(),rzPan=null,rzPinch=null;
+var rzPointers=new Map(),rzPan=null,rzPinch=null,cmpDragId=null;
+function moveCompareTo(clientX){
+  var r=compareOverlay.getBoundingClientRect();
+  if(!r.width)return;
+  comparePos=clamp((clientX-r.left)/r.width,0,1);
+  applyComparePos();
+}
+/* drag handle = geser comparison; drag di luar handle tetap pan,
+   roda mouse dan cubit tetap zoom (handler resultWrap di bawah) */
+cmpHandle.addEventListener('pointerdown',function(e){
+  if(rzPointers.size||cmpDragId!==null)return;
+  e.preventDefault();e.stopPropagation();
+  cmpDragId=e.pointerId;
+  try{cmpHandle.setPointerCapture(e.pointerId)}catch(err){}
+  moveCompareTo(e.clientX);
+});
+cmpHandle.addEventListener('pointermove',function(e){
+  if(e.pointerId===cmpDragId)moveCompareTo(e.clientX);
+});
+function cmpDragEnd(e){if(e.pointerId===cmpDragId)cmpDragId=null}
+cmpHandle.addEventListener('pointerup',cmpDragEnd);
+cmpHandle.addEventListener('pointercancel',cmpDragEnd);
+cmpHandle.addEventListener('dblclick',function(e){e.stopPropagation()});
+cmpHandle.addEventListener('keydown',function(e){
+  var step=e.shiftKey?0.1:0.02,next=null;
+  if(e.key==='ArrowLeft'||e.key==='ArrowDown')next=comparePos-step;
+  else if(e.key==='ArrowRight'||e.key==='ArrowUp')next=comparePos+step;
+  else if(e.key==='Home')next=0;
+  else if(e.key==='End')next=1;
+  if(next===null)return;
+  e.preventDefault();
+  comparePos=clamp(next,0,1);
+  applyComparePos();
+});
 resultWrap.addEventListener('pointerdown',function(e){
-  if(e.target.closest&&e.target.closest('#resultZoom'))return;
+  if(cmpDragId!==null)return;
+  if(e.target.closest&&e.target.closest('#resultZoom,#cmpHandle'))return;
   resultWrap.setPointerCapture(e.pointerId);
   rzPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
   if(rzPointers.size===2){
@@ -2397,7 +2576,7 @@ document.querySelectorAll('#aiModeSeg button').forEach(function(b){
     $('#aiEstNote').textContent='';
     runBtn.disabled=allBtn.disabled=true;
     $('#aiCompareBtn').disabled=$('#aiRevertBtn').disabled=true;
-    $('#compareBtn').textContent='Tahan: asli';
+    syncCompareBtns();
     return;
   }
   var d=cropDims(page),active=aiActive(page),sufficient=aiSufficient(page);
@@ -2416,7 +2595,7 @@ document.querySelectorAll('#aiModeSeg button').forEach(function(b){
   allBtn.textContent=pages.length>1?'Perjelas semua halaman ('+pages.length+')':'Perjelas semua halaman';
   $('#aiCompareBtn').disabled=!active;
   $('#aiRevertBtn').disabled=!page.ai;
-  $('#compareBtn').textContent=active?'Tahan: sebelum AI':'Tahan: asli';
+  syncCompareBtns();
 }
 function detectWebGPU(){
   if(webgpuPromise)return webgpuPromise;
@@ -3330,7 +3509,7 @@ async function runServerAI(list,single){
       +' (per halaman: '+times.map(function(t){return fmtDur(t)}).join(', ')+')'
       +(skippedDone?', '+skippedDone+' dilewati (sudah Server '+scale+'×)':'')
       +(skippedSufficient?', '+skippedSufficient+' dilewati (resolusi sudah cukup)':'')
-      +'. Periksa teks kecil, angka, dan stempel dengan tombol tahan "sebelum AI" sebelum ekspor.';
+      +'. Periksa teks kecil, angka, dan stempel dengan slider Bandingkan (sebelum/sesudah) sebelum ekspor.';
     $('#aiDiag').textContent='Diagnostik Server: skala '+scale+'×, total '
       +fmtDur(totalMs)+' untuk '+ctx.donePages+' halaman.';
     showAiProg(summary,100,false,true);
@@ -3515,11 +3694,7 @@ $('#aiRevertBtn').addEventListener('click',function(){
   refreshAll();
   setStatus('Kembali ke gambar asli (sebelum AI).');
 });
-var aiCompareBtn=$('#aiCompareBtn');
-aiCompareBtn.addEventListener('pointerdown',function(e){e.preventDefault();setCompare(true)});
-['pointerup','pointerleave','pointercancel'].forEach(function(ev){
-  aiCompareBtn.addEventListener(ev,function(){setCompare(false)});
-});
+$('#aiCompareBtn').addEventListener('click',function(){setCompare(!compare)});
 $('#aiCancelBtn').addEventListener('click',function(){
   if(aiRunning&&aiCtl){
     aiCtl.cancelled=true;
@@ -3707,17 +3882,17 @@ $('#applyAllBtn').addEventListener('click',function(){
   refreshAll();
   setStatus('Filter diterapkan ke '+pages.length+' halaman.');
 });
-var compareBtn=$('#compareBtn');
 function setCompare(on){
-  if(compare===on)return;
   compare=on;
-  if(view!=='result'&&on){view='result';syncControls()}
-  if(cur())renderResult();
+  syncCompareBtns();
+  if(on&&view!=='result'){view='result';syncControls()}
+  if(cur()&&view==='result')renderResult();
+  else if(cur())layoutResult();
+  setStatus(on
+    ?'Bandingkan nyala: kiri sebelum (asli tanpa filter/AI), kanan sesudah (hasil akhir). Seret garis di preview untuk menggeser.'
+    :'Bandingkan mati: preview menampilkan hasil akhir penuh.');
 }
-compareBtn.addEventListener('pointerdown',function(e){e.preventDefault();setCompare(true)});
-['pointerup','pointerleave','pointercancel'].forEach(function(ev){
-  compareBtn.addEventListener(ev,function(){setCompare(false)});
-});
+$('#compareBtn').addEventListener('click',function(){setCompare(!compare)});
 document.querySelectorAll('#paperSeg button').forEach(function(b){
   b.addEventListener('click',function(){
     paper=b.dataset.p;
@@ -3747,7 +3922,17 @@ window.__scanner={
     srcW:p?p.src.width:0,srcH:p?p.src.height:0,
     cropW:d?d.w:0,cropH:d?d.h:0,
     w:resultCanvas.width,h:resultCanvas.height,zoom:rz.scale,
+    compare:compare,comparePos:comparePos,
+    beforeW:beforeCanvas.width,beforeH:beforeCanvas.height,
     info:$('#pageInfo').textContent}},
+  compare:function(on,pos){
+    if(on!=null)setCompare(!!on);
+    if(pos!=null){comparePos=clamp(pos,0,1);applyComparePos()}
+    return{on:compare,pos:comparePos,
+      clip:beforeCanvas.style.clipPath,
+      beforeW:beforeCanvas.width,beforeH:beforeCanvas.height,
+      w:resultCanvas.width,h:resultCanvas.height};
+  },
   aiRun:function(all,variant){
     if(variant&&AI_MODELS[variant])aiVariant=variant;
     return runAI(all?pages.slice():(cur()?[cur()]:[]),!all);
