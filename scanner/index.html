@@ -1363,7 +1363,9 @@ function addCanvasAsPage(canvas,name){
 function loadFileToCanvas(file){
   return new Promise(function(resolve,reject){
     function draw(img,w,h){
-      var scale=Math.min(1,3200/Math.max(w,h));
+      /* 3600: scan A4 300 DPI (2480x3508) tidak diperkecil saat dimuat,
+         jadi ketajaman aslinya utuh sampai preview dan ekspor */
+      var scale=Math.min(1,3600/Math.max(w,h));
       var c=mkCanvas(w*scale,h*scale);
       ctx2d(c).drawImage(img,0,0,c.width,c.height);
       resolve(c);
@@ -1639,11 +1641,76 @@ function pointInQuad(pt,q){
   return inside;
 }
 
-/* ================= tampilan hasil ================= */
+/* ================= tampilan hasil =================
+   Resolusi preview adaptif. Dulu preview tetap 110 DPI (A4 sekitar
+   909x1287 px) lalu diperbesar CSS sampai zoom 400%, sehingga gambar
+   sumber yang jernih langsung terlihat pecah begitu selesai crop,
+   padahal ekspornya 300 DPI dan tidak pecah. Sekarang preview dirender
+   pada DPI yang cukup untuk ukuran tampil x devicePixelRatio x zoom,
+   minimal 200 dan maksimal 300 DPI (samakan dengan ekspor). Hasil
+   render di-cache berdasarkan isi halaman: zoom/pan/resize yang tidak
+   mengubah isi tidak mengulang warp+filter, kecuali zoom melewati
+   resolusi render saat ini, yang memicu render ulang lebih tajam
+   setelah gestur berhenti (scheduleSharpRender). */
+var PREVIEW_MIN_DPI=200,PREVIEW_MAX_DPI=300,PREVIEW_QUICK_DPI=120;
+var rzCache={key:null,dpi:0};
+var rzSharpTimer=null,rzLastRenderAt=0;
 var renderResultDebounced=debounce(function(){renderResult()},50);
+function resultContentKey(page){
+  return [page.id,page.rotation,page.filter,paper,marginMm,compare?1:0,
+    aiActive(page)?page.ai.id:'-',
+    page.corners.map(function(p){return p.x.toFixed(5)+','+p.y.toFixed(5)}).join(';'),
+    JSON.stringify(page.adj)].join('|');
+}
+/* DPI preview yang dibutuhkan agar piksel canvas >= piksel layar pada
+   zoom saat ini, dibatasi 200-300 dan dibulatkan ke tier 10 DPI */
+function previewNeedDpi(page){
+  var rot=page.rotation%180!==0;
+  var rw=rot?page.src.height:page.src.width,rh=rot?page.src.width:page.src.height;
+  var q=page.corners.map(function(p){return{x:p.x*rw,y:p.y*rh}});
+  var cropW=(dist(q[0],q[1])+dist(q[3],q[2]))/2;
+  var cropH=(dist(q[0],q[3])+dist(q[1],q[2]))/2;
+  var aspect,longIn;
+  if(paper==='crop'||!PAPERS[paper]){
+    aspect=cropW/Math.max(1,cropH);longIn=11.7; /* composePage crop: sisi panjang 11,7 inci x dpi */
+  }else{
+    var p=PAPERS[paper],landscape=cropW>cropH;
+    aspect=landscape?p.h/p.w:p.w/p.h;
+    longIn=Math.max(p.w,p.h)/25.4;
+  }
+  var W=resultWrap.clientWidth||800,H=resultWrap.clientHeight||600,pad=36;
+  var fitW=Math.min(Math.max(50,W-pad),Math.max(50,H-pad)*aspect);
+  var fitLong=Math.max(fitW,fitW/aspect);
+  var zoom=(typeof rz!=='undefined'&&rz)?Math.max(1,rz.scale):1;
+  var dpi=fitLong*zoom*(window.devicePixelRatio||1)/longIn;
+  return Math.ceil(clamp(dpi,PREVIEW_MIN_DPI,PREVIEW_MAX_DPI)/10)*10;
+}
+/* render ulang tajam setelah gestur zoom/slider berhenti; renderResult
+   sendiri yang memutuskan perlu atau tidak lewat cache */
+function scheduleSharpRender(){
+  if(rzSharpTimer)clearTimeout(rzSharpTimer);
+  rzSharpTimer=setTimeout(function(){
+    rzSharpTimer=null;
+    if(view==='result'&&cur())renderResult();
+  },280);
+}
 function renderResult(){
   var page=cur();if(!page)return;
-  var dpi=110;
+  /* zoom hanya tampilan: reset saat ganti halaman, tetap saat filter/kertas berubah */
+  if(rzPageId!==page.id){rzPageId=page.id;rz.scale=1;rz.x=0;rz.y=0}
+  var key=resultContentKey(page);
+  var need=previewNeedDpi(page);
+  if(rzCache.key===key&&rzCache.dpi>=need*0.98&&resultCanvas.width){
+    layoutResult();updatePageInfo();return;
+  }
+  var dpi=need;
+  /* isi berubah beruntun (slider/margin digeser): render cepat dulu
+     supaya tidak berat, lalu render tajam setelah berhenti */
+  if(rzCache.key!==null&&rzCache.key!==key&&need>PREVIEW_QUICK_DPI&&
+     Date.now()-rzLastRenderAt<400){
+    dpi=PREVIEW_QUICK_DPI;
+    scheduleSharpRender();
+  }
   /* tahan bandingkan: bila AI aktif tampilkan sebelum AI (filter sama),
      bila tidak, perilaku lama yaitu gambar asli tanpa filter */
   var beforeAI=compare&&aiActive(page);
@@ -1651,8 +1718,8 @@ function renderResult(){
   resultCanvas.width=composed.canvas.width;
   resultCanvas.height=composed.canvas.height;
   ctx2d(resultCanvas).drawImage(composed.canvas,0,0);
-  /* zoom hanya tampilan: reset saat ganti halaman, tetap saat filter/kertas berubah */
-  if(rzPageId!==page.id){rzPageId=page.id;rz.scale=1;rz.x=0;rz.y=0}
+  rzCache={key:key,dpi:dpi};
+  rzLastRenderAt=Date.now();
   layoutResult();
   updatePageInfo(composed);
 }
@@ -1692,6 +1759,7 @@ function setResultZoom(next,clientX,clientY){
   rz.x=ax-cx*next;rz.y=ay-cy*next;
   if(next<=1){rz.x=0;rz.y=0}
   layoutResult();
+  scheduleSharpRender(); /* zoom melewati resolusi render: tajamkan setelah berhenti */
 }
 function resetResultZoom(){rz.scale=1;rz.x=0;rz.y=0;layoutResult()}
 $('#rzIn').addEventListener('click',function(){setResultZoom(rz.scale*1.25)});
@@ -1743,6 +1811,7 @@ resultWrap.addEventListener('pointermove',function(e){
     rz.y=(midY-rect.top-rect.height/2)-contentY*rz.scale;
     if(rz.scale<=1){rz.x=0;rz.y=0}
     layoutResult();
+    scheduleSharpRender();
   }else if(rzPan&&rzPointers.size===1){
     rz.x+=e.clientX-rzPan.x;
     rz.y+=e.clientY-rzPan.y;
@@ -1855,7 +1924,7 @@ function refreshAll(){
 window.addEventListener('resize',debounce(function(){
   if(!cur())return;
   if(view==='crop')layoutEditor();
-  else layoutResult();
+  else{layoutResult();scheduleSharpRender()}
 },120));
 
 /* ================= PDF multi-halaman (manual, JPEG tertanam) ================= */
@@ -3559,6 +3628,9 @@ window.__scanner={
   select:function(i){selectPage(i)},
   setView:function(v){view=v;refreshAll()},
   compose:function(i,dpi){return composePage(pages[i],dpi||300,false)},
+  previewInfo:function(){return{dpi:rzCache.dpi,
+    need:cur()?previewNeedDpi(cur()):0,
+    w:resultCanvas.width,h:resultCanvas.height,zoom:rz.scale}},
   aiRun:function(all,variant){
     if(variant&&AI_MODELS[variant])aiVariant=variant;
     return runAI(all?pages.slice():(cur()?[cur()]:[]),!all);
