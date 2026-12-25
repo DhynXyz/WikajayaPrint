@@ -7,7 +7,7 @@
 //   POST /api/upscale?scale=2|4  body blob gambar (jpeg/png/webp, maks 4 MB)
 //        -> JSON { imageUrl } | biner gambar | JSON { error } + status HTTP
 
-const FREE_AI_ENDPOINT = "https://api.free.ai/v1/image/upscale/";
+const FREE_AI_ENDPOINT = "https://api.free.ai/v1/image/enhance/";
 const FREE_AI_QUOTE = "https://api.free.ai/v1/image/upscale-quote/?width=800&height=1000&scale=2";
 const UPSTREAM_TIMEOUT_MS = 240_000;
 
@@ -74,24 +74,24 @@ export default {
       // eksplisit dengan ?selftest=1.
       const key = (process.env.FREE_AI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
       if (!key) return jsonError(401, "FREE_AI_API_KEY belum diatur di environment variable Vercel.");
-      const png = Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAXklEQVR4nO3PMQ0AMAzAsPInvYLYYVWKESTzjhsd8KsBrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BbQHKU9LC7/CP1AAAAABJRU5ErkJggg==",
-        "base64",
-      );
-      const endpointName = url.searchParams.get("endpoint") === "enhance" ? "enhance" : "upscale";
-      const endpoint = `https://api.free.ai/v1/image/${endpointName}/`;
-      const modelName =
-        url.searchParams.get("model") === "Real-ESRGAN" ? "Real-ESRGAN" : "realesrgan";
-      const form = new FormData();
-      form.append("image", new Blob([png], { type: "image/png" }), "selftest.png");
-      form.append("model", modelName);
-      form.append("scale", "2");
+      const pngBase64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAXklEQVR4nO3PMQ0AMAzAsPInvYLYYVWKESTzjhsd8KsBrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BbQHKU9LC7/CP1AAAAABJRU5ErkJggg==";
+      const endpointName = "enhance";
+      const endpoint = FREE_AI_ENDPOINT;
+      const modelName = "realesrgan";
       const started = Date.now();
       try {
         const res = await fetch(endpoint, {
           method: "POST",
-          headers: { Authorization: `Bearer ${key}` },
-          body: form,
+          headers: {
+            Authorization: `Bearer ${key}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: modelName,
+            image_url: `data:image/png;base64,${pngBase64}`,
+            scale: 2,
+          }),
           signal: AbortSignal.timeout(90_000),
         });
         const text = (await res.text()).slice(0, 500);
@@ -186,11 +186,15 @@ export default {
       return jsonError(413, "Gambar terlalu besar untuk mode Server (maks 4 MB).");
     }
 
-    const ext = contentType === "image/png" ? "png" : contentType === "image/webp" ? "webp" : "jpg";
-    const form = new FormData();
-    form.append("image", new Blob([body], { type: contentType }), `dokumen.${ext}`);
-    form.append("model", "realesrgan");
-    form.append("scale", scale);
+    // Format yang diterima Free.ai (terverifikasi dari respons validasinya):
+    // POST JSON /v1/image/enhance/ { model, image_url (data URI), scale }.
+    // Contoh curl di halaman model mereka memakai "prompt" dan ditolak
+    // "No image provided"; multipart /v1/image/upscale/ menggantung.
+    const payload = JSON.stringify({
+      model: "realesrgan",
+      image_url: `data:${contentType};base64,${Buffer.from(body).toString("base64")}`,
+      scale: Number(scale),
+    });
 
     const started = Date.now();
     console.log(
@@ -200,8 +204,11 @@ export default {
     try {
       upstream = await fetch(FREE_AI_ENDPOINT, {
         method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}` },
-        body: form,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: payload,
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
     } catch (err) {
