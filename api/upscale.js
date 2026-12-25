@@ -8,6 +8,11 @@
 //        -> JSON { imageUrl } | biner gambar | JSON { error } + status HTTP
 
 const FREE_AI_ENDPOINT = "https://api.free.ai/v1/image/upscale/";
+const FREE_AI_QUOTE = "https://api.free.ai/v1/image/upscale-quote/?width=800&height=1000&scale=2";
+const UPSTREAM_TIMEOUT_MS = 240_000;
+
+// Beri fungsi Vercel waktu cukup untuk antrean GPU Free.ai.
+export const maxDuration = 300;
 const MAX_BYTES = 4 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const RATE_LIMIT_PER_HOUR = 60;
@@ -64,8 +69,29 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET") {
+      const key = (process.env.FREE_AI_API_KEY || "").trim();
+      const started = Date.now();
+      let upstream = { reachable: false, status: null, ms: null, quote: null };
+      try {
+        const res = await fetch(FREE_AI_QUOTE, { signal: AbortSignal.timeout(15_000) });
+        upstream = {
+          reachable: true,
+          status: res.status,
+          ms: Date.now() - started,
+          quote: res.ok ? await res.json().catch(() => null) : null,
+        };
+      } catch {
+        upstream.ms = Date.now() - started;
+      }
       return new Response(
-        JSON.stringify({ ok: true, configured: Boolean(process.env.FREE_AI_API_KEY) }),
+        JSON.stringify({
+          ok: true,
+          configured: Boolean(key),
+          keyFormatOk: key.startsWith("sk-free-"),
+          endpoint: FREE_AI_ENDPOINT,
+          model: "realesrgan",
+          upstream,
+        }),
         { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } },
       );
     }
@@ -80,7 +106,7 @@ export default {
       }
     }
 
-    const apiKey = process.env.FREE_AI_API_KEY;
+    const apiKey = (process.env.FREE_AI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
     if (!apiKey) {
       return jsonError(401, "FREE_AI_API_KEY belum diatur di environment variable Vercel.");
     }
@@ -112,23 +138,33 @@ export default {
     form.append("model", "realesrgan");
     form.append("scale", scale);
 
+    const started = Date.now();
+    console.log(
+      `[upscale] start scale=${scale} bytes=${body.byteLength} type=${contentType} keyFormatOk=${apiKey.startsWith("sk-free-")}`,
+    );
     let upstream;
     try {
       upstream = await fetch(FREE_AI_ENDPOINT, {
         method: "POST",
         headers: { Authorization: `Bearer ${apiKey}` },
         body: form,
-        signal: AbortSignal.timeout(120_000),
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
     } catch (err) {
       const timedOut = err && (err.name === "TimeoutError" || err.name === "AbortError");
+      console.log(
+        `[upscale] upstream error after ${Date.now() - started}ms name=${err?.name || "unknown"}`,
+      );
       return jsonError(
         timedOut ? 504 : 502,
         timedOut
-          ? "Free.ai tidak merespons dalam 120 detik. Coba lagi."
+          ? `Free.ai tidak merespons dalam ${UPSTREAM_TIMEOUT_MS / 1000} detik (gambar ${(body.byteLength / 1024).toFixed(0)} KB, skala ${scale}x). Antrean GPU gratisnya mungkin penuh; coba lagi atau pakai mode Lokal.`
           : "Gagal menghubungi Free.ai. Coba lagi.",
       );
     }
+    console.log(
+      `[upscale] upstream status=${upstream.status} after ${Date.now() - started}ms type=${upstream.headers.get("content-type") || "-"}`,
+    );
 
     const upstreamType = (upstream.headers.get("content-type") || "").toLowerCase();
 
