@@ -78,13 +78,17 @@ export default {
         "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAXklEQVR4nO3PMQ0AMAzAsPInvYLYYVWKESTzjhsd8KsBrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BbQHKU9LC7/CP1AAAAABJRU5ErkJggg==",
         "base64",
       );
+      const endpointName = url.searchParams.get("endpoint") === "enhance" ? "enhance" : "upscale";
+      const endpoint = `https://api.free.ai/v1/image/${endpointName}/`;
+      const modelName =
+        url.searchParams.get("model") === "Real-ESRGAN" ? "Real-ESRGAN" : "realesrgan";
       const form = new FormData();
       form.append("image", new Blob([png], { type: "image/png" }), "selftest.png");
-      form.append("model", "realesrgan");
+      form.append("model", modelName);
       form.append("scale", "2");
       const started = Date.now();
       try {
-        const res = await fetch(FREE_AI_ENDPOINT, {
+        const res = await fetch(endpoint, {
           method: "POST",
           headers: { Authorization: `Bearer ${key}` },
           body: form,
@@ -94,6 +98,8 @@ export default {
         return new Response(
           JSON.stringify({
             selftest: true,
+            endpoint: endpointName,
+            model: modelName,
             upstreamStatus: res.status,
             ms: Date.now() - started,
             contentType: res.headers.get("content-type"),
@@ -105,6 +111,8 @@ export default {
         return new Response(
           JSON.stringify({
             selftest: true,
+            endpoint: endpointName,
+            model: modelName,
             upstreamStatus: null,
             ms: Date.now() - started,
             error: err?.name || "unknown",
