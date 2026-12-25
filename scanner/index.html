@@ -118,7 +118,8 @@ main{flex:1;display:grid;grid-template-columns:148px 1fr 292px;min-height:0}
 .seg button{min-height:34px;padding:5px 14px;font-size:13px;font-weight:600;color:var(--muted);background:var(--paper2)}
 .seg button+button{border-left:1px solid var(--rule)}
 .seg button.on{background:var(--ink);color:var(--paper)}
-#pageInfo{font-family:var(--mono);font-size:12px;color:var(--muted);margin-left:auto;white-space:nowrap}
+#pageInfo{font-family:var(--mono);font-size:12px;color:var(--muted);margin-left:auto;
+  flex:1 1 300px;text-align:right;line-height:1.4;overflow-wrap:anywhere}
 #stage{flex:1;position:relative;background:var(--stage);overflow:hidden;min-height:0;
   background-image:linear-gradient(var(--rule) 1px,transparent 1px),linear-gradient(90deg,var(--rule) 1px,transparent 1px);
   background-size:28px 28px;background-position:center}
@@ -135,7 +136,7 @@ main{flex:1;display:grid;grid-template-columns:148px 1fr 292px;min-height:0}
 #resultWrap.show{display:block}
 #resultWrap.zoomed{cursor:grab}
 #resultWrap.panning{cursor:grabbing}
-#resultCanvas{position:absolute;left:50%;top:50%;background:#fff;box-shadow:var(--shadow);transform-origin:center;will-change:transform}
+#resultCanvas{position:absolute;left:50%;top:50%;background:#fff;box-shadow:var(--shadow);transform-origin:center;image-rendering:auto}
 #resultZoom{position:absolute;right:12px;bottom:12px;z-index:6;display:flex;align-items:stretch;
   border:1px solid var(--rule);background:var(--paper);box-shadow:var(--shadow)}
 #resultZoom button{min-width:38px;min-height:38px;padding:4px 10px;font-size:16px;font-weight:600;background:var(--paper2)}
@@ -219,6 +220,7 @@ fieldset:disabled{opacity:.45}
   header{padding:7px 10px}
   .dropbox{padding:26px 18px}
   .dropbox h1{font-size:24px}
+  #pageInfo{font-size:11px;flex-basis:100%;text-align:left;margin-left:0}
 }
 </style>
 </head>
@@ -872,6 +874,23 @@ function clamp(v,a,b){return v<a?a:v>b?b:v}
 function dist(a,b){var dx=a.x-b.x,dy=a.y-b.y;return Math.sqrt(dx*dx+dy*dy)}
 function mkCanvas(w,h){var c=document.createElement('canvas');c.width=Math.max(1,Math.round(w));c.height=Math.max(1,Math.round(h));return c}
 function ctx2d(c){return c.getContext('2d',{willReadFrequently:true})}
+/* Perkecil gambar ke ukuran target dengan rata-rata area: bertahap
+   separuh-separuh + smoothing 'high'. drawImage satu langkah dengan
+   smoothing bawaan ('low') hanya mengambil sampel bilinear, sehingga
+   teks hasil scan aliasing/pecah saat diperkecil. */
+function drawScaled(img,w,h,tw,th){
+  var cur=img,cw=w,ch=h;
+  while(cw/2>=tw&&ch/2>=th&&cw>2&&ch>2){
+    var half=mkCanvas(cw/2,ch/2),hx=ctx2d(half);
+    hx.imageSmoothingEnabled=true;hx.imageSmoothingQuality='high';
+    hx.drawImage(cur,0,0,half.width,half.height);
+    cur=half;cw=half.width;ch=half.height;
+  }
+  var out=mkCanvas(tw,th),ox=ctx2d(out);
+  ox.imageSmoothingEnabled=true;ox.imageSmoothingQuality='high';
+  ox.drawImage(cur,0,0,out.width,out.height);
+  return out;
+}
 function debounce(fn,ms){var t;return function(){var a=arguments,s=this;clearTimeout(t);t=setTimeout(function(){fn.apply(s,a)},ms)}}
 function stamp(){var d=new Date(),p=function(n){return String(n).padStart(2,'0')};
   return d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())}
@@ -944,10 +963,12 @@ function warpQuad(ctx,img,srcQ,dstQ){
      pembatas terisi, tanpa uji dalam/keluar quad */
   var rect=dstQ[0].x===minX&&dstQ[0].y===minY&&dstQ[1].x===maxX&&dstQ[1].y===minY&&
            dstQ[2].x===maxX&&dstQ[2].y===maxY&&dstQ[3].x===minX&&dstQ[3].y===maxY;
-  /* Sumber jauh lebih besar dari tujuan (preview/thumbnail): perkecil dulu
-     dengan drawImage smoothing tinggi yang merata-ratakan area, karena
-     sampling bilinear satu titik akan aliasing. Target sisi quad sumber
-     sekitar 1,6x sisi tujuan; pengecilan bertahap separuh-separuh. */
+  /* Sumber jauh lebih besar dari tujuan (preview/thumbnail): perkecil
+     dulu dengan rata-rata area (drawScaled), karena sampling bilinear
+     satu titik di bawah ini akan aliasing. Target sisi quad sumber
+     ~1,6x sisi tujuan adalah kompromi kernel: lebih kecil (mendekati
+     1x) berarti lowpass ganda dari perkecilan + bilinear warp sehingga
+     teks buram, lebih besar berarti sampel titik melewatkan goresan. */
   var src=img,fxS=1,fyS=1;
   var qW=(dist(srcQ[0],srcQ[1])+dist(srcQ[3],srcQ[2]))/2;
   var qH=(dist(srcQ[0],srcQ[3])+dist(srcQ[1],srcQ[2]))/2;
@@ -955,16 +976,7 @@ function warpQuad(ctx,img,srcQ,dstQ){
   var dH=(dist(dstQ[0],dstQ[3])+dist(dstQ[1],dstQ[2]))/2;
   var f=Math.min(1,1.6*Math.max(dW/Math.max(1,qW),dH/Math.max(1,qH)));
   if(f<0.99){
-    var cur=img,cs=1;
-    while(cs/2>f&&cur.width>2&&cur.height>2){
-      var half=mkCanvas(cur.width/2,cur.height/2),hx=ctx2d(half);
-      hx.imageSmoothingEnabled=true;hx.imageSmoothingQuality='high';
-      hx.drawImage(cur,0,0,half.width,half.height);
-      cur=half;cs=cur.width/img.width;
-    }
-    var fin=mkCanvas(img.width*f,img.height*f),fx2=ctx2d(fin);
-    fx2.imageSmoothingEnabled=true;fx2.imageSmoothingQuality='high';
-    fx2.drawImage(cur,0,0,fin.width,fin.height);
+    var fin=drawScaled(img,img.width,img.height,img.width*f,img.height*f);
     src=fin;fxS=fin.width/img.width;fyS=fin.height/img.height;
   }
   var sq=srcQ.map(function(p){return{x:p.x*fxS,y:p.y*fyS}});
@@ -1098,7 +1110,7 @@ function autoDetect(srcCanvas){
 /* ================= filter ================= */
 var PRESETS={
   asli:   {adj:{}},
-  auto:   {adj:{contrast:10,saturation:6,sharpness:30},shadow:true,wb:true,autoContrast:true},
+  auto:   {adj:{contrast:10,saturation:6,sharpness:18},shadow:true,wb:true,autoContrast:true},
   dokumen:{adj:{brightness:9,contrast:26,gamma:112,sharpness:40,shadows:18},autoContrast:true},
   abu:    {adj:{contrast:12,sharpness:25},mode:'gray',autoContrast:true},
   bw:     {adj:{sharpness:0},mode:'bw'}
@@ -1154,19 +1166,39 @@ function convolve(id,k){
     }
   }
 }
-/* hapus bayangan: bagi dengan estimasi latar (blur besar via downscale) */
+/* hapus bayangan: bagi dengan estimasi latar (blur besar via downscale).
+   Untuk sumber yang sudah jernih (hasil scanner printer: latar putih
+   merata) langkah ini justru merusak: estimasi latar ikut gelap di blok
+   teks, gain naik di sekitar goresan, teks menipis/putus dan terlihat
+   pecah. Jadi lewati bila latar terang merata, dan gain dibuat lebih
+   lunak untuk foto berbayang sungguhan. */
 function shadowRemoval(canvas){
   var w=canvas.width,h=canvas.height;
   var sw=Math.max(8,Math.round(w/14)),sh=Math.max(8,Math.round(h/14));
   var small=mkCanvas(sw,sh),bg=mkCanvas(w,h);
-  ctx2d(small).drawImage(canvas,0,0,sw,sh);
+  var sx=ctx2d(small);
+  sx.imageSmoothingEnabled=true;sx.imageSmoothingQuality='high';
+  sx.drawImage(canvas,0,0,sw,sh);
   var bx=ctx2d(bg);bx.imageSmoothingEnabled=true;bx.imageSmoothingQuality='high';
   bx.drawImage(small,0,0,w,h);
-  var cx=ctx2d(canvas),id=cx.getImageData(0,0,w,h),bd=bx.getImageData(0,0,w,h).data;
-  var data=id.data,i;
+  var cx=ctx2d(canvas),bd=bx.getImageData(0,0,w,h).data;
+  /* statistik luminansi latar: persentil 10 dan 50 dari sampel */
+  var hist=new Int32Array(256),samples=0,i;
+  for(i=0;i<bd.length;i+=64){
+    hist[clamp(Math.round(0.299*bd[i]+0.587*bd[i+1]+0.114*bd[i+2]),0,255)]++;
+    samples++;
+  }
+  var p10=255,p50=255,acc=0;
+  for(i=0;i<256;i++){
+    acc+=hist[i];
+    if(p10===255&&acc>=samples*0.10)p10=i;
+    if(acc>=samples*0.50){p50=i;break}
+  }
+  if(p50>=238&&p10>=200)return; /* scan bersih: jangan sentuh */
+  var id=cx.getImageData(0,0,w,h),data=id.data;
   for(i=0;i<data.length;i+=4){
     var lum=0.299*bd[i]+0.587*bd[i+1]+0.114*bd[i+2];
-    var gain=clamp(242/Math.max(40,lum),0.75,1.7);
+    var gain=1+(clamp(242/Math.max(40,lum),0.9,1.4)-1)*0.7;
     data[i]*=gain;data[i+1]*=gain;data[i+2]*=gain;
   }
   cx.putImageData(id,0,0);
@@ -1176,7 +1208,7 @@ function whiteBalanceGains(id){
   for(i=0;i<data.length;i+=16){sr+=data[i];sg+=data[i+1];sb+=data[i+2];cnt++}
   if(!cnt)return[1,1,1];
   var mr=sr/cnt,mg=sg/cnt,mb=sb/cnt,avg=(mr+mg+mb)/3;
-  return[clamp(avg/Math.max(1,mr),0.82,1.22),clamp(avg/Math.max(1,mg),0.82,1.22),clamp(avg/Math.max(1,mb),0.82,1.22)];
+  return[clamp(avg/Math.max(1,mr),0.88,1.14),clamp(avg/Math.max(1,mg),0.88,1.14),clamp(avg/Math.max(1,mb),0.88,1.14)];
 }
 /* terapkan preset + slider ke canvas hasil warp (di tempat) */
 function processCanvas(canvas,page,skipFilter){
@@ -1246,14 +1278,23 @@ function fullQuad(){return[{x:0.02,y:0.02},{x:0.98,y:0.02},{x:0.98,y:0.98},{x:0.
 function cur(){return sel>=0?pages[sel]:null}
 
 function rotatedCanvas(page,maxDim){
-  var src=page.src,rot=page.rotation;
+  var src=page.src,rot=((page.rotation%360)+360)%360;
   var sw=src.width,sh=src.height;
   var dw=(rot%180===0)?sw:sh, dh=(rot%180===0)?sh:sw;
   var scale=maxDim?Math.min(1,maxDim/Math.max(dw,dh)):1;
+  /* tanpa rotasi dan tanpa perkecil: pakai sumber apa adanya (semua
+     pemanggil hanya membaca). Cara lama menyalin lewat translate ke
+     titik tengah; bila lebar/tinggi ganjil salinan bergeser setengah
+     piksel dan seluruh gambar ter-blur bilinear. */
+  if(rot===0&&scale===1)return src;
   var out=mkCanvas(dw*scale,dh*scale),cx=ctx2d(out);
-  cx.translate(out.width/2,out.height/2);
-  cx.rotate(rot*Math.PI/180);
-  cx.drawImage(src,-sw*scale/2,-sh*scale/2,sw*scale,sh*scale);
+  cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality='high';
+  /* transformasi eksak piksel-ke-piksel untuk kelipatan 90 derajat */
+  if(rot===0)cx.setTransform(scale,0,0,scale,0,0);
+  else if(rot===90)cx.setTransform(0,scale,-scale,0,sh*scale,0);
+  else if(rot===180)cx.setTransform(-scale,0,0,-scale,sw*scale,sh*scale);
+  else cx.setTransform(0,-scale,scale,0,0,sw*scale);
+  cx.drawImage(src,0,0);
   return out;
 }
 /* hasil warp+filter; maxLong membatasi sisi terpanjang (px).
@@ -1265,10 +1306,10 @@ function renderScan(page,maxLong,skipFilter,opts){
   if(!(opts&&opts.noAI)&&aiActive(page)){
     var aiC=page.ai.canvas;
     var aScale=Math.min(1,maxLong/Math.max(aiC.width,aiC.height,1));
-    var aOut=mkCanvas(aiC.width*aScale,aiC.height*aScale),aCx=ctx2d(aOut);
-    aCx.fillStyle='#fff';aCx.fillRect(0,0,aOut.width,aOut.height);
-    aCx.imageSmoothingEnabled=true;aCx.imageSmoothingQuality='high';
-    aCx.drawImage(aiC,0,0,aOut.width,aOut.height);
+    var aOut=aScale<0.99
+      ?drawScaled(aiC,aiC.width,aiC.height,aiC.width*aScale,aiC.height*aScale)
+      :mkCanvas(aiC.width,aiC.height);
+    if(aScale>=0.99)ctx2d(aOut).drawImage(aiC,0,0);
     return processCanvas(aOut,page,skipFilter);
   }
   var rot=rotatedCanvas(page,0);
@@ -1278,8 +1319,23 @@ function renderScan(page,maxLong,skipFilter,opts){
   var scale=Math.min(1,maxLong/Math.max(wPx,hPx,1));
   var out=mkCanvas(wPx*scale,hPx*scale),cx=ctx2d(out);
   cx.fillStyle='#fff';cx.fillRect(0,0,out.width,out.height);
-  var dst=[{x:0,y:0},{x:out.width,y:0},{x:out.width,y:out.height},{x:0,y:out.height}];
-  warpQuad(cx,rot,q,dst);
+  /* Crop persegi sejajar sumbu (mode Persegi, atau sudut hasil deteksi
+     yang lurus): salin daerahnya langsung. drawImage merata-ratakan
+     area saat mengecilkan dan menyalin eksak saat 1:1, sedangkan warp
+     bilinear satu titik mengaburkan/meng-aliasing teks pada skala
+     mendekati 1:1 seperti scan printer ukuran kertas sama. */
+  var axisRect=Math.abs(q[0].x-q[3].x)<=2&&Math.abs(q[1].x-q[2].x)<=2&&
+               Math.abs(q[0].y-q[1].y)<=2&&Math.abs(q[3].y-q[2].y)<=2;
+  if(axisRect){
+    var rx=Math.min(q[0].x,q[3].x),ry=Math.min(q[0].y,q[1].y);
+    var rw=Math.max(q[1].x,q[2].x)-rx,rh=Math.max(q[3].y,q[2].y)-ry;
+    if(scale>=0.999){rx=Math.round(rx);ry=Math.round(ry);rw=out.width;rh=out.height}
+    cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality='high';
+    cx.drawImage(rot,rx,ry,rw,rh,0,0,out.width,out.height);
+  }else{
+    var dst=[{x:0,y:0},{x:out.width,y:0},{x:out.width,y:out.height},{x:0,y:out.height}];
+    warpQuad(cx,rot,q,dst);
+  }
   return processCanvas(out,page,skipFilter);
 }
 /* susun hasil ke kertas putih; dpi menentukan resolusi */
@@ -1291,20 +1347,28 @@ function composePage(page,dpi,skipFilter,opts){
   }
   var p=PAPERS[paper];
   /* orientasi mengikuti hasil crop */
-  var rot=rotatedCanvas(page,400);
-  var q=page.corners.map(function(pt){return{x:pt.x*rot.width,y:pt.y*rot.height}});
-  var landscape=(dist(q[0],q[1])+dist(q[3],q[2]))>(dist(q[0],q[3])+dist(q[1],q[2]));
+  var dims=(!(opts&&opts.noAI)&&aiActive(page))
+    ?{w:page.ai.canvas.width,h:page.ai.canvas.height}:cropDims(page);
+  var landscape=dims.w>dims.h;
   var wMm=landscape?p.h:p.w, hMm=landscape?p.w:p.h;
   var W=Math.round(wMm/25.4*dpi),H=Math.round(hMm/25.4*dpi);
-  scanMax=Math.max(W,H);
+  var m=marginMm/25.4*dpi;
+  /* Render scan langsung pada ukuran pasangnya di kertas (area margin),
+     bukan sebesar kertas penuh lalu diperkecil lagi saat ditempel:
+     resample kedua itu mengaburkan teks. Bila crop lebih kecil dari
+     area pasang, scan tetap diperbesar saat ditempel (terbatas sumber). */
+  var availW=Math.max(1,W-2*m),availH=Math.max(1,H-2*m);
+  var dw=Math.min(availW,availH*dims.w/Math.max(1,dims.h));
+  var dh=dw*dims.h/Math.max(1,dims.w);
+  scanMax=Math.round(Math.max(dw,dh));
   scan=renderScan(page,scanMax,skipFilter,opts);
   var out=mkCanvas(W,H),cx=ctx2d(out);
   cx.fillStyle='#fff';cx.fillRect(0,0,W,H);
-  var m=marginMm/25.4*dpi;
-  var s=Math.min((W-2*m)/scan.width,(H-2*m)/scan.height);
-  var dw=scan.width*s,dh=scan.height*s;
+  var s=Math.min(dw/scan.width,dh/scan.height);
+  if(Math.abs(s-1)<0.01)s=1; /* hindari resample karena pembulatan */
+  var pw=scan.width*s,ph=scan.height*s;
   cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality='high';
-  cx.drawImage(scan,(W-dw)/2,(H-dh)/2,dw,dh);
+  cx.drawImage(scan,Math.round((W-pw)/2),Math.round((H-ph)/2),pw,ph);
   return{canvas:out,wMm:wMm,hMm:hMm};
 }
 
@@ -1363,12 +1427,17 @@ function addCanvasAsPage(canvas,name){
 function loadFileToCanvas(file){
   return new Promise(function(resolve,reject){
     function draw(img,w,h){
-      /* 3600: scan A4 300 DPI (2480x3508) tidak diperkecil saat dimuat,
-         jadi ketajaman aslinya utuh sampai preview dan ekspor */
-      var scale=Math.min(1,3600/Math.max(w,h));
-      var c=mkCanvas(w*scale,h*scale);
-      ctx2d(c).drawImage(img,0,0,c.width,c.height);
-      resolve(c);
+      /* 4200: scan A4 300 DPI (2480x3508) dan F4 300 DPI (2550x3900)
+         tidak diperkecil saat dimuat, jadi ketajaman aslinya utuh
+         sampai preview dan ekspor. Di atas itu perkecil dengan
+         rata-rata area, bukan drawImage smoothing bawaan yang
+         meng-aliasing teks. */
+      var scale=Math.min(1,4200/Math.max(w,h));
+      if(scale>=1){
+        var c=mkCanvas(w,h);
+        ctx2d(c).drawImage(img,0,0);
+        resolve(c);
+      }else resolve(drawScaled(img,w,h,w*scale,h*scale));
     }
     if(window.createImageBitmap){
       createImageBitmap(file,{imageOrientation:'from-image'}).then(function(bmp){
@@ -1489,26 +1558,33 @@ var handles=[];
 })();
 function layoutEditor(){
   var page=cur();if(!page)return;
-  var rot=rotatedCanvas(page,1600);
+  var rot=rotatedCanvas(page,2200);
   var sw=stage.clientWidth,sh=stage.clientHeight;
   var pad=26;
   var scale=Math.min((sw-pad*2)/rot.width,(sh-pad*2)/rot.height);
   var w=rot.width*scale,h=rot.height*scale;
   var x=(sw-w)/2,y=(sh-h)/2;
-  viewRect={x:x,y:y,w:w,h:h,rot:rot};
+  /* bitmap canvas mengikuti devicePixelRatio: dulu bitmap sebesar px
+     CSS, jadi di layar HP (DPR 2-3) gambar sumber yang jernih pun
+     diperbesar browser dan terlihat pecah di editor potong */
+  var dpr=Math.min(2,window.devicePixelRatio||1);
+  viewRect={x:x,y:y,w:w,h:h,rot:rot,dpr:dpr};
   [editCanvas,overlay].forEach(function(c){
-    c.width=Math.round(w);c.height=Math.round(h);
+    c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);
     c.style.left=x+'px';c.style.top=y+'px';
     c.style.width=w+'px';c.style.height=h+'px';
   });
-  ctx2d(editCanvas).drawImage(rot,0,0,editCanvas.width,editCanvas.height);
+  var ecx=ctx2d(editCanvas);
+  ecx.imageSmoothingEnabled=true;ecx.imageSmoothingQuality='high';
+  ecx.drawImage(rot,0,0,editCanvas.width,editCanvas.height);
   drawOverlay();
   positionHandles();
 }
 function cornerPx(p){return{x:p.x*viewRect.w,y:p.y*viewRect.h}}
 function drawOverlay(){
   var page=cur();if(!page||!viewRect)return;
-  var cx=ctx2d(overlay),W=overlay.width,H=overlay.height;
+  var cx=ctx2d(overlay),W=viewRect.w,H=viewRect.h;
+  cx.setTransform(viewRect.dpr||1,0,0,viewRect.dpr||1,0,0);
   cx.clearRect(0,0,W,H);
   var pts=page.corners.map(cornerPx);
   /* gelapkan area luar quad */
@@ -1647,14 +1723,18 @@ function pointInQuad(pt,q){
    sumber yang jernih langsung terlihat pecah begitu selesai crop,
    padahal ekspornya 300 DPI dan tidak pecah. Sekarang preview dirender
    pada DPI yang cukup untuk ukuran tampil x devicePixelRatio x zoom,
-   minimal 200 dan maksimal 300 DPI (samakan dengan ekspor). Hasil
-   render di-cache berdasarkan isi halaman: zoom/pan/resize yang tidak
-   mengubah isi tidak mengulang warp+filter, kecuali zoom melewati
-   resolusi render saat ini, yang memicu render ulang lebih tajam
-   setelah gestur berhenti (scheduleSharpRender). */
-var PREVIEW_MIN_DPI=200,PREVIEW_MAX_DPI=300,PREVIEW_QUICK_DPI=120;
+   minimal 200 DPI. Saat zoom dan kebutuhan layar mendekati resolusi
+   crop sumber, preview dirender menyamai resolusi crop itu (scan
+   terpasang 1:1 di canvas, cap 600 DPI khusus preview; ekspor tetap
+   300 DPI), supaya tidak ada downscale di bawah sumber lalu upscale
+   CSS yang memburamkan teks. Hasil render di-cache berdasarkan isi
+   halaman: zoom/pan/resize yang tidak mengubah isi tidak mengulang
+   warp+filter, kecuali zoom melewati resolusi render saat ini, yang
+   memicu render ulang lebih tajam setelah gestur berhenti
+   (scheduleSharpRender). */
+var PREVIEW_MIN_DPI=200,PREVIEW_MAX_DPI=600,PREVIEW_QUICK_DPI=120;
 var rzCache={key:null,dpi:0};
-var rzSharpTimer=null,rzLastRenderAt=0;
+var rzSharpTimer=null,rzLastRenderAt=0,rzSharpPending=false;
 var renderResultDebounced=debounce(function(){renderResult()},50);
 function resultContentKey(page){
   return [page.id,page.rotation,page.filter,paper,marginMm,compare?1:0,
@@ -1662,35 +1742,53 @@ function resultContentKey(page){
     page.corners.map(function(p){return p.x.toFixed(5)+','+p.y.toFixed(5)}).join(';'),
     JSON.stringify(page.adj)].join('|');
 }
-/* DPI preview yang dibutuhkan agar piksel canvas >= piksel layar pada
-   zoom saat ini, dibatasi 200-300 dan dibulatkan ke tier 10 DPI */
+/* DPI preview: cukup agar piksel canvas >= piksel layar pada zoom saat
+   ini (min 200, cap 600 khusus preview), dibulatkan ke tier 10 DPI.
+   Bila saat zoom kebutuhan itu sudah >=80% DPI yang membuat scan
+   terpasang 1:1 dengan crop sumber (cropDpi), render tepat di cropDpi:
+   di bawahnya teks di-downscale dari sumber lalu di-upscale CSS dan
+   terlihat buram, di atasnya compose hanya meng-upscale scan yang
+   sudah mentok di resolusi crop. Bila kebutuhan layar masih jauh di
+   bawah cropDpi, render sebesar kebutuhan layar dengan downscale
+   rata-rata area adalah penyaringan yang benar untuk ukuran tampil. */
 function previewNeedDpi(page){
-  var rot=page.rotation%180!==0;
-  var rw=rot?page.src.height:page.src.width,rh=rot?page.src.width:page.src.height;
-  var q=page.corners.map(function(p){return{x:p.x*rw,y:p.y*rh}});
-  var cropW=(dist(q[0],q[1])+dist(q[3],q[2]))/2;
-  var cropH=(dist(q[0],q[3])+dist(q[1],q[2]))/2;
-  var aspect,longIn;
+  var dims=aiActive(page)
+    ?{w:page.ai.canvas.width,h:page.ai.canvas.height}:cropDims(page);
+  var aspect,longIn,placedLongIn;
   if(paper==='crop'||!PAPERS[paper]){
-    aspect=cropW/Math.max(1,cropH);longIn=11.7; /* composePage crop: sisi panjang 11,7 inci x dpi */
+    aspect=dims.w/Math.max(1,dims.h);longIn=11.7; /* composePage crop: sisi panjang 11,7 inci x dpi */
+    placedLongIn=11.7;
   }else{
-    var p=PAPERS[paper],landscape=cropW>cropH;
-    aspect=landscape?p.h/p.w:p.w/p.h;
+    var p=PAPERS[paper],landscape=dims.w>dims.h;
+    var wMm=landscape?p.h:p.w,hMm=landscape?p.w:p.h;
+    aspect=wMm/hMm;
     longIn=Math.max(p.w,p.h)/25.4;
+    var availWIn=Math.max(0.5,(wMm-2*marginMm)/25.4);
+    var availHIn=Math.max(0.5,(hMm-2*marginMm)/25.4);
+    var dwIn=Math.min(availWIn,availHIn*dims.w/Math.max(1,dims.h));
+    placedLongIn=Math.max(dwIn,dwIn*dims.h/Math.max(1,dims.w));
   }
   var W=resultWrap.clientWidth||800,H=resultWrap.clientHeight||600,pad=36;
   var fitW=Math.min(Math.max(50,W-pad),Math.max(50,H-pad)*aspect);
   var fitLong=Math.max(fitW,fitW/aspect);
   var zoom=(typeof rz!=='undefined'&&rz)?Math.max(1,rz.scale):1;
   var dpi=fitLong*zoom*(window.devicePixelRatio||1)/longIn;
-  return Math.ceil(clamp(dpi,PREVIEW_MIN_DPI,PREVIEW_MAX_DPI)/10)*10;
+  var need=clamp(dpi,PREVIEW_MIN_DPI,PREVIEW_MAX_DPI);
+  var cropDpi=Math.max(dims.w,dims.h)/Math.max(0.1,placedLongIn);
+  if(zoom>1.01&&need>=cropDpi*0.8)
+    need=clamp(cropDpi,120,PREVIEW_MAX_DPI);
+  return Math.ceil(need/10)*10;
 }
 /* render ulang tajam setelah gestur zoom/slider berhenti; renderResult
    sendiri yang memutuskan perlu atau tidak lewat cache */
 function scheduleSharpRender(){
+  rzSharpPending=true;
   if(rzSharpTimer)clearTimeout(rzSharpTimer);
   rzSharpTimer=setTimeout(function(){
     rzSharpTimer=null;
+    /* bila sedang di editor potong, pending tetap tercatat; renderResult
+       saat pindah ke Hasil melihat cache 120 DPI < kebutuhan dan
+       langsung render tajam (kunci isi sama, jadi bukan render cepat) */
     if(view==='result'&&cur())renderResult();
   },280);
 }
@@ -1700,10 +1798,15 @@ function renderResult(){
   if(rzPageId!==page.id){rzPageId=page.id;rz.scale=1;rz.x=0;rz.y=0}
   var key=resultContentKey(page);
   var need=previewNeedDpi(page);
-  if(rzCache.key===key&&rzCache.dpi>=need*0.98&&resultCanvas.width){
+  /* cache hanya dipakai bila DPI-nya dekat kebutuhan: terlalu kecil
+     berarti canvas diregangkan CSS, terlalu besar berarti scan sudah
+     ter-upscale di compose (sumber kecil) dan teks buram berlapis */
+  if(rzCache.key===key&&rzCache.dpi>=need*0.98&&rzCache.dpi<=need*1.3&&resultCanvas.width){
+    rzSharpPending=false;
     layoutResult();updatePageInfo();return;
   }
   var dpi=need;
+  if(dpi>=need)rzSharpPending=false;
   /* isi berubah beruntun (slider/margin digeser): render cepat dulu
      supaya tidak berat, lalu render tajam setelah berhenti */
   if(rzCache.key!==null&&rzCache.key!==key&&need>PREVIEW_QUICK_DPI&&
@@ -1721,7 +1824,7 @@ function renderResult(){
   rzCache={key:key,dpi:dpi};
   rzLastRenderAt=Date.now();
   layoutResult();
-  updatePageInfo(composed);
+  updatePageInfo();
 }
 /* ===== zoom preview hasil saja (tidak menyentuh editor potong/ekspor) ===== */
 var rz={scale:1,x:0,y:0},rzPageId=null,rzFit={w:0,h:0};
@@ -1738,7 +1841,8 @@ function layoutResult(){
   if(!W||!H||!resultCanvas.width)return;
   var pad=36;
   var s=Math.min((W-pad)/resultCanvas.width,(H-pad)/resultCanvas.height);
-  rzFit={w:resultCanvas.width*s,h:resultCanvas.height*s};
+  rzFit={w:Math.max(1,Math.round(resultCanvas.width*s)),
+         h:Math.max(1,Math.round(resultCanvas.height*s))};
   resultCanvas.style.width=rzFit.w+'px';
   resultCanvas.style.height=rzFit.h+'px';
   clampResultPan();
@@ -1838,15 +1942,25 @@ document.addEventListener('keydown',function(e){
   else if(e.key==='-'||e.key==='_'){e.preventDefault();setResultZoom(rz.scale/1.25)}
   else if(e.key==='0'){e.preventDefault();resetResultZoom()}
 });
-function updatePageInfo(composed){
+function updatePageInfo(){
   var page=cur(),info=$('#pageInfo');
   if(!page){info.textContent='';return}
-  var rot=rotatedCanvas(page,400);
-  var q=page.corners.map(function(p){return{x:p.x*rot.width,y:p.y*rot.height}});
-  var ratio=((dist(q[0],q[1])+dist(q[3],q[2]))/2)/Math.max(1,(dist(q[0],q[3])+dist(q[1],q[2]))/2);
+  var d=cropDims(page);
+  var ratio=d.w/Math.max(1,d.h);
   var paperLabel=paper==='crop'?'Sesuai crop':PAPERS[paper].label+(ratio>1?' lanskap':' potret');
-  info.textContent='Hal. '+(sel+1)+' dari '+pages.length+' · '+paperLabel+' · rasio '+ratio.toFixed(2)
-    +(aiActive(page)?' · AI '+aiResultLabel(page.ai):'');
+  /* diagnostik resolusi: sumber vs crop vs canvas preview aktual,
+     supaya laporan "pecah" bisa dilacak dari angka persis perangkat.
+     Bagian preview hanya tampil bila canvas yang ada memang untuk isi
+     halaman saat ini (bukan sisa halaman/filter sebelumnya). */
+  var txt='Hal. '+(sel+1)+'/'+pages.length+' · '+paperLabel+' · rasio '+ratio.toFixed(2)
+    +' · sumber '+page.src.width+'\u00d7'+page.src.height
+    +' · crop '+d.w+'\u00d7'+d.h;
+  if(resultCanvas.width&&rzCache.key===resultContentKey(page)){
+    txt+=' · preview '+rzCache.dpi+' DPI '+resultCanvas.width+'\u00d7'+resultCanvas.height
+      +(rzSharpPending?' (menajamkan\u2026)':'');
+  }
+  if(aiActive(page))txt+=' · AI '+aiResultLabel(page.ai);
+  info.textContent=txt;
 }
 
 /* ================= sinkron kontrol ================= */
@@ -3628,9 +3742,12 @@ window.__scanner={
   select:function(i){selectPage(i)},
   setView:function(v){view=v;refreshAll()},
   compose:function(i,dpi){return composePage(pages[i],dpi||300,false)},
-  previewInfo:function(){return{dpi:rzCache.dpi,
-    need:cur()?previewNeedDpi(cur()):0,
-    w:resultCanvas.width,h:resultCanvas.height,zoom:rz.scale}},
+  previewInfo:function(){var p=cur(),d=p?cropDims(p):null;return{dpi:rzCache.dpi,
+    need:p?previewNeedDpi(p):0,pending:rzSharpPending,
+    srcW:p?p.src.width:0,srcH:p?p.src.height:0,
+    cropW:d?d.w:0,cropH:d?d.h:0,
+    w:resultCanvas.width,h:resultCanvas.height,zoom:rz.scale,
+    info:$('#pageInfo').textContent}},
   aiRun:function(all,variant){
     if(variant&&AI_MODELS[variant])aiVariant=variant;
     return runAI(all?pages.slice():(cur()?[cur()]:[]),!all);
