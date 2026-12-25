@@ -68,6 +68,52 @@ export default {
   async fetch(request) {
     const url = new URL(request.url);
 
+    if (request.method === "GET" && url.searchParams.get("selftest") === "1") {
+      // Uji ujung-ke-ujung dengan gambar sintetis 64x64 memakai key pemilik.
+      // Memakai kuota Free.ai sekitar 1.000 token. Hanya jalan bila dibuka
+      // eksplisit dengan ?selftest=1.
+      const key = (process.env.FREE_AI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
+      if (!key) return jsonError(401, "FREE_AI_API_KEY belum diatur di environment variable Vercel.");
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAXklEQVR4nO3PMQ0AMAzAsPInvYLYYVWKESTzjhsd8KsBrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BbQHKU9LC7/CP1AAAAABJRU5ErkJggg==",
+        "base64",
+      );
+      const form = new FormData();
+      form.append("image", new Blob([png], { type: "image/png" }), "selftest.png");
+      form.append("model", "realesrgan");
+      form.append("scale", "2");
+      const started = Date.now();
+      try {
+        const res = await fetch(FREE_AI_ENDPOINT, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${key}` },
+          body: form,
+          signal: AbortSignal.timeout(90_000),
+        });
+        const text = (await res.text()).slice(0, 500);
+        return new Response(
+          JSON.stringify({
+            selftest: true,
+            upstreamStatus: res.status,
+            ms: Date.now() - started,
+            contentType: res.headers.get("content-type"),
+            bodyPreview: text,
+          }),
+          { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } },
+        );
+      } catch (err) {
+        return new Response(
+          JSON.stringify({
+            selftest: true,
+            upstreamStatus: null,
+            ms: Date.now() - started,
+            error: err?.name || "unknown",
+          }),
+          { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } },
+        );
+      }
+    }
+
     if (request.method === "GET") {
       const key = (process.env.FREE_AI_API_KEY || "").trim();
       const started = Date.now();
